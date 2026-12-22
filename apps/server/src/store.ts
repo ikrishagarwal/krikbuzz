@@ -1,8 +1,13 @@
 import type { Pool, PoolClient } from 'pg';
 import type { Delivery, MatchSnapshot, MatchState, Replay, DeliveryInput, Profile } from '@krikbuzz/shared';
+import { predictionWindow, runsBucket, type PredictionWindow, type Prediction, type PredictionBucket, type Leaderboard } from '@krikbuzz/shared';
 import { advanceMatch, initialMatch, applyDelivery } from './engine.js';
 
 export interface MatchStore {
+  window?(): Promise<PredictionWindow>;
+  leaderboard?(): Promise<Leaderboard>;
+  predictions?(userId: string): Promise<Prediction[]>;
+  predict?(userId: string, input: { loopId: number; innings: number; over: number; bucket: PredictionBucket }): Promise<Prediction>;
   ready(): Promise<void>;
   snapshot(): Promise<MatchSnapshot>;
   replay?(since: number): Promise<Replay>;
@@ -102,11 +107,13 @@ export class PostgresMatchStore implements MatchStore {
       catch { throw Object.assign(new Error('Unsupported delivery input'), { statusCode: 422 }); }
       const { state, delivery } = next;
       await this.saveDelivery(client, delivery);
+      await this.settlePredictions(client, state, delivery);
       await client.query(`UPDATE public.matches SET state = $1, seq = $2, loop_id = $3, status = $4,
         next_ball_at = clock_timestamp() + interval '2.5 seconds', updated_at = clock_timestamp()
         WHERE id = 'demo'`, [JSON.stringify(state), state.seq, state.loopId, state.status]);
       // Keep current and previous loop. The global sequence remains in matches.
       if (state.deliveryIndex === 1 && state.loopId > 2) {
+        await client.query("DELETE FROM public.predictions WHERE match_id = 'demo' AND loop_id < $1", [state.loopId - 1]);
         await client.query("DELETE FROM public.balls WHERE match_id = 'demo' AND loop_id < $1", [state.loopId - 1]);
       }
       await client.query('COMMIT');
@@ -118,6 +125,85 @@ export class PostgresMatchStore implements MatchStore {
       await client.query('ROLLBACK');
       throw error;
     } finally { client.release(); }
+  }
+
+  private async readWindow(query: Pick<PoolClient, 'query'>, state: MatchState): Promise<PredictionWindow> {
+    const over = Math.floor(state.scorecards[state.innings - 1]!.legalBalls / 6) + 1;
+    const started = await query.query(`SELECT 1 FROM public.balls WHERE match_id = 'demo'
+      AND loop_id = $1 AND innings = $2 AND "over" = $3 LIMIT 1`, [state.loopId, state.innings, over]);
+    return predictionWindow(state, Boolean(started.rowCount));
+  }
+
+  async window(): Promise<PredictionWindow> {
+    // A repeatable-read transaction keeps state and first-delivery checks consistent.
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+      const result = await client.query("SELECT state FROM public.matches WHERE id = 'demo'");
+      if (!result.rowCount) throw new Error('Demo match is not seeded');
+      const window = await this.readWindow(client, result.rows[0].state);
+      await client.query('COMMIT');
+      return window;
+    } catch (error) { await client.query('ROLLBACK'); throw error; }
+    finally { client.release(); }
+  }
+
+  async predictions(userId: string): Promise<Prediction[]> {
+    const result = await this.pool.query(`SELECT p.user_id AS "userId", p.match_id AS "matchId",
+      p.loop_id AS "loopId", p.innings, p."over", p.bucket, p.status, p.points
+      FROM public.predictions p JOIN public.matches m ON m.id = p.match_id
+      WHERE p.user_id = $1 AND p.match_id = 'demo' AND p.loop_id = m.loop_id ORDER BY p.innings, p."over"`, [userId]);
+    return result.rows;
+  }
+
+  async predict(userId: string, input: { loopId: number; innings: number; over: number; bucket: PredictionBucket }): Promise<Prediction> {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const result = await client.query("SELECT state FROM public.matches WHERE id = 'demo' FOR UPDATE");
+      if (!result.rowCount) throw new Error('Demo match is not seeded');
+      const window = await this.readWindow(client, result.rows[0].state);
+      if (!window.open || window.loopId !== input.loopId || window.innings !== input.innings || window.over !== input.over) {
+        throw Object.assign(new Error('Prediction window closed'), { statusCode: 409 });
+      }
+      const inserted = await client.query(`INSERT INTO public.predictions (user_id, match_id, loop_id, innings, "over", bucket)
+        VALUES ($1, 'demo', $2, $3, $4, $5) ON CONFLICT DO NOTHING RETURNING user_id`,
+      [userId, input.loopId, input.innings, input.over, input.bucket]);
+      if (!inserted.rowCount) throw Object.assign(new Error('Prediction already submitted'), { statusCode: 409 });
+      await client.query('COMMIT');
+      return { userId, matchId: 'demo', ...input, innings: input.innings as 1 | 2, status: 'pending', points: 0 };
+    } catch (error) { await client.query('ROLLBACK'); throw error; }
+    finally { client.release(); }
+  }
+
+  async leaderboard(): Promise<Leaderboard> {
+    const result = await this.pool.query(`SELECT m.loop_id, coalesce((SELECT jsonb_agg(r.entry ORDER BY r.points DESC, r.name COLLATE "C", r.user_id) FROM (
+      SELECT p.user_id, f.name, sum(p.points)::integer AS points,
+        jsonb_build_object('userId', p.user_id, 'name', f.name, 'points', sum(p.points)::integer) AS entry
+      FROM public.predictions p JOIN public.profiles f ON f.user_id = p.user_id
+      WHERE p.match_id = m.id AND p.loop_id = m.loop_id
+      GROUP BY p.user_id, f.name ORDER BY points DESC, f.name COLLATE "C", p.user_id LIMIT 10
+    ) r), '[]'::jsonb) AS entries FROM public.matches m WHERE id = 'demo'`);
+    if (!result.rowCount) throw new Error('Demo match is not seeded');
+    return { matchId: 'demo', loopId: result.rows[0].loop_id, entries: result.rows[0].entries };
+  }
+
+  private async settlePredictions(client: PoolClient, state: MatchState, delivery: Delivery) {
+    const ended = state.innings !== delivery.innings || state.status === 'completed';
+    const finishedOver = delivery.legal && delivery.scoreAfter.legalBalls % 6 === 0;
+    if (ended || finishedOver) {
+      const total = await client.query(`SELECT coalesce(sum(runs_bat + extras), 0)::integer AS runs
+        FROM public.balls WHERE match_id = 'demo' AND loop_id = $1 AND innings = $2 AND "over" = $3`,
+      [delivery.loopId, delivery.innings, delivery.over]);
+      await client.query(`UPDATE public.predictions SET status = 'settled', points = CASE WHEN bucket = $4 THEN 1 ELSE 0 END
+        WHERE match_id = 'demo' AND loop_id = $1 AND innings = $2 AND "over" = $3 AND status = 'pending'`,
+      [delivery.loopId, delivery.innings, delivery.over, runsBucket(total.rows[0].runs)]);
+    }
+    if (ended) {
+      await client.query(`UPDATE public.predictions SET status = 'void', points = 0
+        WHERE match_id = 'demo' AND loop_id = $1 AND innings = $2 AND "over" > $3 AND status = 'pending'`,
+      [delivery.loopId, delivery.innings, delivery.over]);
+    }
   }
 
   private async saveDelivery(client: PoolClient, delivery: Delivery) {

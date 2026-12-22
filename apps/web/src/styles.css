@@ -182,3 +182,13 @@ tfoot th, tfoot td { font-weight: 500; }
 .community-panel button { padding: 10px 15px; border: 1px solid #176849; background: #edf8f0; color: #15573c; border-radius: 6px; font: inherit; cursor: pointer; }
 .community-panel button:disabled { cursor: default; opacity: .6; }
 .account-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+.prediction-grid { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 20px; }
+.prediction-grid .community-panel { min-width: 0; }
+.prediction-choices { display: flex; flex-wrap: wrap; gap: 10px; }
+.prediction-choices button[aria-pressed="true"] { background: #15573c; color: white; }
+.prediction-history { padding-left: 20px; line-height: 1.8; }
+.leaderboard { padding-left: 24px; }
+.leaderboard li { padding: 10px 0 10px 5px; border-bottom: 1px solid #dce5df; }
+.leaderboard li span { overflow-wrap: anywhere; }
+.leaderboard li strong { float: right; margin-left: 12px; white-space: nowrap; }
+@media (max-width: 700px) { .prediction-grid { grid-template-columns: minmax(0, 1fr); gap: 0; } .community-panel { padding: 18px; } }

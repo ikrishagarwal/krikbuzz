@@ -27,6 +27,8 @@ export function attachRealtime(server: Server, store?: MatchStore) {
         if (delivery.seq !== cursor + 1) { send({ type: 'resync_required' }); ws.close(); return; }
         cursor = delivery.seq;
         send({ type: 'ball', delivery });
+        send({ type: 'prediction_window', loopId: delivery.loopId, seq: delivery.seq });
+        send({ type: 'leaderboard', loopId: delivery.loopId, seq: delivery.seq });
       };
       // Subscribe synchronously before the first history read.
       const unsubscribe = store.subscribe!(delivery => {

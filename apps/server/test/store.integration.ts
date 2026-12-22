@@ -1,6 +1,8 @@
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
+import { WebSocket } from 'ws';
+import type { StreamEvent } from '@krikbuzz/shared';
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'vitest';
 import { migrate } from '../src/migrations.js';
 import { PostgresMatchStore } from '../src/store.js';
@@ -153,5 +155,174 @@ describe('profile and public data policies', () => {
       await client.query('SET LOCAL ROLE anon');
       await expect(client.query("UPDATE public.matches SET seq = 100 WHERE id = 'demo'")).rejects.toThrow('permission denied');
     } finally { await client.query('ROLLBACK'); client.release(); }
+  });
+});
+
+describe('predictions and ordered publication', () => {
+  const user = '00000000-0000-0000-0000-000000000011';
+  const other = '00000000-0000-0000-0000-000000000012';
+  const dot = { runsBat: 0, extras: 0, extraType: 'none', wicket: null } as const;
+  const choice = { loopId: 1, innings: 1, over: 2, bucket: '0-5' } as const;
+  async function setState(state: ReturnType<typeof initialMatch>) {
+    await pool.query("UPDATE public.matches SET state = $1, seq = $2, loop_id = $3 WHERE id = 'demo'", [JSON.stringify(state), state.seq, state.loopId]);
+  }
+  beforeEach(async () => {
+    await pool.query(`INSERT INTO auth.users (id, raw_user_meta_data) VALUES
+      ($1, '{"name":"Zed"}'), ($2, '{"name":"Amy"}')`, [user, other]);
+  });
+  test('duplicate submissions are serialized and direct client writes are prohibited', async () => {
+    const results = await Promise.allSettled([store.predict(user, choice), store.predict(user, choice)]);
+    expect(results.filter(r => r.status === 'fulfilled')).toHaveLength(1);
+    expect((results.find(r => r.status === 'rejected') as PromiseRejectedResult).reason.statusCode).toBe(409);
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN'); await client.query('SET LOCAL ROLE authenticated');
+      await expect(client.query(`INSERT INTO public.predictions (user_id, match_id, loop_id, innings, "over", bucket)
+        VALUES ($1, 'demo', 1, 1, 3, '0-5')`, [user])).rejects.toThrow('permission denied');
+    } finally { await client.query('ROLLBACK'); client.release(); }
+  });
+  test.each(['wide', 'no_ball'] as const)('first %s closes window without advancing legal balls', async extraType => {
+    const state = initialMatch(); state.scorecards[0].legalBalls = 6;
+    await setState(state);
+    expect((await store.window()).over).toBe(2);
+    await store.simulate({ ...dot, extras: 1, extraType });
+    expect((await store.window()).over).toBe(3);
+    await expect(store.predict(user, choice)).rejects.toMatchObject({ statusCode: 409 });
+  });
+  test('submission racing first delivery is accepted before the row lock or rejected after it', async () => {
+    const state = initialMatch(); state.scorecards[0].legalBalls = 6; await setState(state);
+    const results = await Promise.allSettled([
+      store.predict(user, choice), store.simulate({ ...dot, extras: 1, extraType: 'wide' }),
+    ]);
+    expect(results[1]!.status).toBe('fulfilled');
+    if (results[0]!.status === 'rejected') expect(results[0]!.reason.statusCode).toBe(409);
+    expect((await store.predictions(user)).length).toBe(results[0]!.status === 'fulfilled' ? 1 : 0);
+    await expect(store.predict(other, choice)).rejects.toMatchObject({ statusCode: 409 });
+  });
+  test.each([5, 6, 10, 11])('settles %i runs with boundaries, extras, and stable awards', async runs => {
+    await store.predict(user, { ...choice, bucket: runs <= 5 ? '0-5' : runs <= 10 ? '6-10' : '11+' });
+    const state = initialMatch(); state.scorecards[0].legalBalls = 6; await setState(state);
+    await store.simulate({ ...dot, extras: 1, extraType: 'wide' });
+    let remaining = runs - 1;
+    for (let i = 0; i < 6; i++) {
+      const runsBat = Math.min(6, remaining); remaining -= runsBat;
+      await store.simulate({ ...dot, runsBat });
+    }
+    expect((await store.predictions(user))[0]).toMatchObject({ status: 'settled', points: 1 });
+    await store.simulate(dot);
+    expect((await store.predictions(user))[0]).toMatchObject({ status: 'settled', points: 1 });
+    expect((await store.leaderboard()).entries[0]).toMatchObject({ name: 'Zed', points: 1 });
+  });
+  test('settles a partial final over and voids the unstarted next over', async () => {
+    await store.predict(user, choice);
+    const state = initialMatch(); state.scorecards[0].legalBalls = 6; state.scorecards[0].wickets = 9;
+    await setState(state);
+    await store.simulate({ ...dot, extras: 1, extraType: 'wide' });
+    await store.predict(other, { ...choice, over: 3 });
+    await store.simulate({ ...dot, wicket: 'caught' });
+    expect((await store.predictions(user))[0]).toMatchObject({ status: 'settled', points: 1 });
+    expect((await store.predictions(other))[0]).toMatchObject({ status: 'void', points: 0 });
+  });
+  test('settles a chase ending on an illegal delivery', async () => {
+    const state = initialMatch(); state.innings = 2; state.target = 1; state.scorecards[1].legalBalls = 6;
+    await setState(state);
+    await store.predict(user, { ...choice, innings: 2 });
+    await store.simulate({ ...dot, extras: 1, extraType: 'wide' });
+    expect((await store.predictions(user))[0]).toMatchObject({ status: 'settled', points: 1 });
+    expect((await store.window()).open).toBe(false);
+  });
+  test('loop scores are isolated and only current/previous predictions are retained', async () => {
+    await store.predict(user, choice);
+    const state = initialMatch(); state.status = 'completed'; await setState(state);
+    await store.simulate(dot);
+    expect((await store.predictions(user))).toEqual([]);
+    expect((await store.leaderboard()).entries).toEqual([]);
+    await store.predict(user, { ...choice, loopId: 2 });
+    const next = (await store.snapshot()).match; next.status = 'completed'; await setState(next);
+    await store.simulate(dot);
+    expect((await pool.query('SELECT loop_id FROM public.predictions')).rows).toEqual([{ loop_id: 2 }]);
+  });
+  test('leaderboard breaks ties by name then ID and limits results to ten', async () => {
+    await store.predict(user, choice); await store.predict(other, choice);
+    expect((await store.leaderboard()).entries.map(entry => entry.name)).toEqual(['Amy', 'Zed']);
+    await pool.query("UPDATE public.profiles SET name = 'Same'");
+    expect((await store.leaderboard()).entries.map(entry => entry.userId)).toEqual([user, other]);
+  });
+  test('limits leaderboard output to ten participants', async () => {
+    for (let i = 20; i < 32; i++) {
+      const id = `00000000-0000-0000-0000-${String(i).padStart(12, '0')}`;
+      await pool.query('INSERT INTO auth.users (id) VALUES ($1)', [id]);
+      await store.predict(id, choice);
+    }
+    expect((await store.leaderboard()).entries).toHaveLength(10);
+  });
+  test('repeated settlement cannot replace an existing award', async () => {
+    await store.predict(user, choice);
+    const state = initialMatch(); state.scorecards[0].legalBalls = 11; await setState(state);
+    const delivery = (await store.simulate(dot))!;
+    expect((await store.predictions(user))[0]).toMatchObject({ status: 'settled', points: 1 });
+    await pool.query('UPDATE public.balls SET runs_bat = 6, extras = 6');
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await store['settlePredictions'](client, (await store.snapshot()).match, delivery);
+      await client.query('COMMIT');
+    } finally { client.release(); }
+    expect((await store.predictions(user))[0]).toMatchObject({ status: 'settled', points: 1 });
+  });
+  test('50 WebSocket clients receive each database-committed ball within one second', async () => {
+    const app = createApp({ store });
+    await app.listen({ host: '127.0.0.1', port: 0 });
+    const address = app.server.address() as { port: number };
+    const clients: WebSocket[] = [];
+    try {
+      await Promise.all(Array.from({ length: 50 }, () => new Promise<void>((resolve, reject) => {
+        const ws = new WebSocket(`ws://127.0.0.1:${address.port}/ws?matchId=demo&since=0`);
+        clients.push(ws); ws.on('error', reject);
+        ws.on('message', data => { if ((JSON.parse(String(data)) as StreamEvent).type === 'ready') resolve(); });
+      })));
+      for (let seq = 1; seq <= 3; seq++) {
+        const started = performance.now();
+        const received = clients.map(ws => new Promise<void>(resolve => {
+          const onMessage = (data: unknown) => {
+            const event = JSON.parse(String(data)) as StreamEvent;
+            if (event.type === 'ball' && event.delivery.seq === seq) { ws.off('message', onMessage); resolve(); }
+          };
+          ws.on('message', onMessage);
+        }));
+        expect((await store.simulate(dot))!.seq).toBe(seq);
+        await Promise.all(received);
+        expect(performance.now() - started).toBeLessThan(1000);
+      }
+    } finally { for (const ws of clients) ws.terminate(); await app.close(); }
+  });
+  test('publishes after commit, manual delivery resets deadline, and replay survives restart', async () => {
+    const seen: number[] = [];
+    const checks: Promise<unknown>[] = [];
+    const unsubscribe = store.subscribe(ball => {
+      seen.push(ball.seq);
+      checks.push(pool.query('SELECT seq FROM public.matches').then(result => expect(Number(result.rows[0].seq)).toBeGreaterThanOrEqual(ball.seq)));
+    });
+    try {
+      const deliveries = await Promise.all([store.simulate(dot), store.simulate(dot)]);
+      await Promise.all(checks);
+      expect(seen).toEqual([1, 2]); expect(deliveries.map(d => d!.seq)).toEqual([1, 2]);
+      expect(await store.tick()).toBeNull();
+      const restarted = new PostgresMatchStore(pool);
+      expect((await restarted.replay(0)).deliveries.map(ball => ball.seq)).toEqual([1, 2]);
+    } finally { unsubscribe(); }
+  });
+  test('prediction API validates input, authenticates, returns conflicts, and exposes public resources', async () => {
+    const app = createApp({ store, auth: { getUser: async token => token === 'valid' ? user : null } });
+    const headers = { authorization: 'Bearer valid' };
+    try {
+      expect((await app.inject('/api/matches/demo/prediction-window')).json()).toMatchObject({ open: true, over: 2 });
+      expect((await app.inject('/api/matches/demo/leaderboard')).statusCode).toBe(200);
+      expect((await app.inject('/api/matches/demo/predictions/me')).statusCode).toBe(401);
+      expect((await app.inject({ method: 'POST', url: '/api/matches/demo/predictions', headers, payload: {} })).statusCode).toBe(422);
+      expect((await app.inject({ method: 'POST', url: '/api/matches/demo/predictions', headers, payload: choice })).statusCode).toBe(201);
+      expect((await app.inject({ method: 'POST', url: '/api/matches/demo/predictions', headers, payload: choice })).statusCode).toBe(409);
+      expect((await app.inject({ url: '/api/matches/demo/predictions/me', headers })).json()).toHaveLength(1);
+    } finally { await app.close(); }
   });
 });

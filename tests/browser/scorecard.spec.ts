@@ -10,6 +10,9 @@ function snapshot(result = first): MatchSnapshot {
 }
 
 test.beforeEach(async ({ page }) => {
+  await page.route('**/api/config', route => route.fulfill({ json: { supabaseUrl: '', supabasePublishableKey: '' } }));
+  await page.route('**/api/matches/demo/prediction-window', route => route.fulfill({ json: { matchId: 'demo', loopId: 1, innings: 1, over: 2, open: true } }));
+  await page.route('**/api/matches/demo/leaderboard', route => route.fulfill({ json: { matchId: 'demo', loopId: 1, entries: [] } }));
   await page.routeWebSocket('**/ws?**', ws => {
     ws.send(JSON.stringify({ type: 'ready', seq: first.state.seq }));
   });
@@ -48,11 +51,11 @@ test('initial failure offers retry and recovers', async ({ page }) => {
   await page.route('**/api/matches/demo', route => route.fulfill(available
     ? { json: snapshot() } : { status: 503, json: { message: 'Unavailable' } }));
   await page.goto('/');
-  await expect(page.getByRole('status')).toContainText('Match unavailable');
+  await expect(page.locator('.error-banner')).toContainText('Match unavailable');
   available = true;
   await page.getByRole('button', { name: 'Try again' }).click();
   await expect(page.getByRole('region', { name: 'Current innings score' })).toContainText('4/0');
-  await expect(page.getByRole('status')).toHaveCount(0);
+  await expect(page.locator('.error-banner')).toHaveCount(0);
 });
 
 test('failed updates keep the last score visible and retry resumes updates', async ({ page }) => {
@@ -66,7 +69,7 @@ test('failed updates keep the last score visible and retry resumes updates', asy
   await expect(score).toContainText('4/0');
   failed = true;
   await page.evaluate(() => window.dispatchEvent(new Event('offline')));
-  await expect(page.getByRole('status')).toContainText('Score updates paused', { timeout: 8000 });
+  await expect(page.locator('.error-banner')).toContainText('Score updates paused', { timeout: 8000 });
   await expect(score).toContainText('4/0');
   recovered = true;
   await page.getByRole('button', { name: 'Try again' }).click();

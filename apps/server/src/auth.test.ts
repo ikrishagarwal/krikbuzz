@@ -12,7 +12,7 @@ test('protected routes reject invalid credentials and authorize from stored role
       profile: async () => profile, simulate: async () => { simulations++; return null; } },
   });
   const payload = { runsBat: 4, extras: 0, extraType: 'none', wicket: null };
-  const request = (token?: string, body: unknown = payload) => app.inject({ method: 'POST', url: '/api/matches/demo/simulate', payload: body,
+  const request = (token?: string, body: Record<string, unknown> = payload) => app.inject({ method: 'POST', url: '/api/matches/demo/simulate', payload: body,
     headers: token ? { authorization: `Bearer ${token}` } : {} });
   try {
     expect((await request()).statusCode).toBe(401);

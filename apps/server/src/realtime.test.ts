@@ -1,5 +1,5 @@
-import { expect, test } from 'vitest';
-import { WebSocket } from 'ws';
+import { expect, test, vi } from 'vitest';
+import { WebSocket, WebSocketServer } from 'ws';
 import { createApp } from './app.js';
 import { applyDelivery, initialMatch, type Delivery, type Replay } from '@krikbuzz/shared';
 
@@ -56,4 +56,78 @@ test.each([{ since: '0', oldest: 4, seq: 5 }, { since: '6', oldest: 1, seq: 5 }]
   try {
     expect(await new Promise(resolve => ws.once('message', data => resolve(JSON.parse(String(data)))))).toEqual({ type: 'resync_required' });
   } finally { ws.terminate(); await app.close(); }
+});
+
+test('slow clients disconnect and release their subscription', async () => {
+  const original = WebSocketServer.prototype.handleUpgrade;
+  const spy = vi.spyOn(WebSocketServer.prototype, 'handleUpgrade').mockImplementation(function (this: WebSocketServer, request, socket, head, callback) {
+    original.call(this, request, socket, head, (ws, ...rest) => {
+      Object.defineProperty(ws, 'bufferedAmount', { get: () => 300000 });
+      callback(ws, ...rest);
+    });
+  });
+  let subscribed = 0;
+  const app = createApp({ store: { ready: async () => {}, snapshot: async () => { throw new Error(); },
+    subscribe: () => { subscribed++; return () => { subscribed--; }; },
+    replay: async () => ({ oldest: 1, seq: 0, deliveries: [] }) } });
+  await app.listen({ host: '127.0.0.1', port: 0 });
+  const address = app.server.address() as { port: number };
+  const ws = new WebSocket(`ws://127.0.0.1:${address.port}/ws?matchId=demo&since=0`);
+  try {
+    await new Promise(resolve => ws.once('close', resolve));
+    await vi.waitFor(() => expect(subscribed).toBe(0));
+  } finally { spy.mockRestore(); ws.terminate(); await app.close(); }
+});
+
+test('bounds the replay buffer and cleans up while history is still pending', async () => {
+  let listener: ((ball: Delivery) => void) | undefined;
+  let subscribed = 0;
+  let finish: ((history: Replay) => void) | undefined;
+  const app = createApp({ store: { ready: async () => {}, snapshot: async () => { throw new Error(); },
+    subscribe: callback => { listener = callback; subscribed++; return () => { subscribed--; }; },
+    replay: () => new Promise(resolve => { finish = resolve; }) } });
+  await app.listen({ host: '127.0.0.1', port: 0 });
+  const address = app.server.address() as { port: number };
+  const ws = new WebSocket(`ws://127.0.0.1:${address.port}/ws?matchId=demo&since=0`);
+  try {
+    await new Promise(resolve => ws.once('open', resolve));
+    const closed = new Promise(resolve => ws.once('close', resolve));
+    const delivery = applyDelivery(initialMatch(), input).delivery;
+    for (let i = 0; i < 4097; i++) listener!({ ...delivery, seq: i + 1 });
+    await closed;
+    await vi.waitFor(() => expect(subscribed).toBe(0));
+  } finally { finish?.({ oldest: 1, seq: 0, deliveries: [] }); ws.terminate(); await app.close(); }
+});
+
+test('heartbeats disconnect a client that does not answer ping', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  const app = createApp({ store: { ready: async () => {}, snapshot: async () => { throw new Error(); },
+    subscribe: () => () => {}, replay: async () => ({ oldest: 1, seq: 0, deliveries: [] }) } });
+  await app.listen({ host: '127.0.0.1', port: 0 });
+  const address = app.server.address() as { port: number };
+  const ws = new WebSocket(`ws://127.0.0.1:${address.port}/ws?matchId=demo&since=0`, { autoPong: false });
+  try {
+    await new Promise(resolve => ws.once('message', resolve));
+    const closed = new Promise(resolve => ws.once('close', resolve));
+    await vi.advanceTimersByTimeAsync(30000);
+    await closed;
+  } finally { vi.useRealTimers(); ws.terminate(); await app.close(); }
+});
+
+test('missing and malformed cursors are rejected before subscription', async () => {
+  const app = createApp();
+  await app.listen({ host: '127.0.0.1', port: 0 });
+  const address = app.server.address() as { port: number };
+  try {
+    for (const query of ['matchId=demo', 'matchId=demo&since=-1', 'matchId=other&since=0']) {
+      const ws = new WebSocket(`ws://127.0.0.1:${address.port}/ws?${query}`);
+      await new Promise<void>((resolve, reject) => {
+        ws.on('unexpected-response', (_request, response) => {
+          expect(response.statusCode).toBe(400); response.resume(); ws.terminate(); resolve();
+        });
+        ws.on('error', () => {});
+        ws.on('open', () => reject(new Error('Unexpected upgrade')));
+      });
+    }
+  } finally { await app.close(); }
 });

@@ -16,5 +16,9 @@ services:
         sync: false
       - key: DATABASE_SSL
         value: require
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_PUBLISHABLE_KEY
+        sync: false
       - key: SIMULATOR_ENABLED
         value: true

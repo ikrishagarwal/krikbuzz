@@ -7,25 +7,23 @@ A deterministic cricket demo. React, Vite, TypeScript, Fastify, and Supabase Pos
 Use Node.js 24 (`nvm use`) and install dependencies with `npm ci`.
 
 1. Copy `.env.example` to `.env`.
-2. Start local Postgres with `docker compose up -d --wait`.
-3. In `.env`, set `DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:54322/krikbuzz_dev`
-   and `DATABASE_SSL=disable`. Leave certificate validation enabled for hosted databases.
-4. Run `npm run db:migrate`, then `npm run dev`.
+2. Follow **Day 2 local authentication** below to start full local Supabase and configure its public key.
+3. Run `npm run db:migrate`, then `npm run dev`.
 
-The frontend runs at http://localhost:5173 and proxies `/api` to port 3000.
+The frontend runs at http://localhost:5173 and proxies `/api` and `/ws` to port 3000.
 The server seeds the demo match on startup without resetting existing progress.
-Without `DATABASE_URL`, the process health endpoint works but match/readiness endpoints
-return 503; there is no fake in-memory score fallback.
+Without `DATABASE_URL`, process health works but match/readiness endpoints return 503.
+Public viewing needs no login. The profile trigger defaults every signup to fan,
+ignoring role metadata. Only a trusted database administrator may grant admin.
 
-For Supabase, use a new project in Singapore and the Session pooler connection URI
-from its Connect panel. Put the URI in the backend's `DATABASE_URL`, with
-`DATABASE_SSL=require`. Reserved password characters must be percent-encoded.
-The migrations use Supabase's existing `auth.users`, `auth.uid()`, `anon`, and
-`authenticated` roles. `scripts/local-auth.sql` supplies minimal local equivalents;
-it is only for local development and tests, never hosted Supabase.
+For hosted Supabase, use the Session pooler URI from its Connect panel in the backend's
+`DATABASE_URL` with `DATABASE_SSL=require`. Percent-encode reserved password characters.
+Set the matching hosted `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY`.
 
-The profile trigger defaults every signup to fan, ignoring role metadata. Only a
-trusted database administrator may promote a profile to admin. Signup/login UI is Day 2.
+The existing PostgreSQL-only container remains available for isolated database tests.
+With full Supabase stopped, use `docker compose up -d --wait`; the development database
+is `krikbuzz_dev` on port 54322. Its init script supplies minimal Auth schema stubs;
+it does not provide signup/login and must never be used against real Supabase.
 
 ## Checks
 
@@ -46,8 +44,9 @@ TEST_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:54322/krikbuzz_test n
 ```
 
 CI runs scoring/API tests, integration tests against PostgreSQL 17, and Chromium
-checks at desktop and mobile viewport sizes. Browser tests intercept snapshots
-to exercise polling, outages, retry, loading, and innings selection deterministically.
+checks at desktop and mobile viewport sizes. Browser tests intercept REST, Auth, and WebSocket traffic to exercise score replay,
+outages, retry, login/logout, prediction locking, settlement, and mobile layout.
+`npm run test:auth` separately exercises real local Supabase Auth.
 
 ## Match pipeline
 
@@ -56,8 +55,10 @@ flowchart LR
   Timer[Simulator tick] --> Lock[Transaction lock and persisted deadline]
   Lock --> Engine[Deterministic score reducer]
   Engine --> DB[(Ball and match state committed together)]
-  DB --> API[Snapshot API]
-  API --> UI[React scorecard]
+  DB --> WS[Ordered post-commit WebSocket publication]
+  DB --> API[Snapshot and resource APIs]
+  WS --> UI[React scorecard]
+  API --> UI
 ```
 
 The database gates deliveries at 2.5-second intervals across producers. Missed
@@ -80,14 +81,33 @@ overs are outside this simulator's model. A tie is displayed as a tie.
 | `GET /api/ready` | 200 for a seeded database; otherwise 503 |
 | `GET /api/matches/demo` | Uncached match state, last 12 deliveries, and update time |
 
-Set `SIMULATOR_ENABLED=false` to pause production of new deliveries. Polling is
-used on Day 1; WebSocket delivery and replay belong to Day 2.
+Set `SIMULATOR_ENABLED=false` to pause automatic deliveries; admin simulation remains available.
+
+`/ws?matchId=demo&since=<seq>` subscribes before querying retained history. It sends
+ordered `ball` events, deduplicates buffered events, and then sends `ready` with the
+current sequence. Invalid/missing query parameters return HTTP 400. Expired/ahead
+cursors and replay buffers exceeding 4096 deliveries receive `resync_required`.
+Heartbeats run every 15 seconds; clients missing pong are disconnected on the next
+check. Queued socket output above 256 KiB disconnects slow clients. Disconnects
+remove listeners and buffers. Fan-out is confined to one backend process: deploy
+one instance. Cross-process publication and Redis are deferred.
+
+The browser bootstraps from REST, applies the shared scoring reducer, and advances
+its cursor only for `ball` events. Duplicates are ignored. Sequence gaps, mismatched
+scores, and resync controls trigger a fresh snapshot. Disconnections keep the last
+score visible; recovery uses exponential backoff with jitter (up to about 37.5 seconds),
+REST recovery and a new socket. There is no continuous match polling. The
+`prediction_window` and `leaderboard` events are typed invalidations containing loop
+and sequence identifiers, never cursor advancement; the browser refetches their REST
+resources, including after `ready`.
 
 ## Deployment
 
 1. Create a Supabase project in Singapore and copy its Session pooler connection URI.
 2. Push this repository to your Git host and create a Render Blueprint using `render.yaml`.
-3. Supply `DATABASE_URL` as a secret environment variable. Use `DATABASE_SSL=require`.
+3. Supply `DATABASE_URL`, `SUPABASE_URL`, and `SUPABASE_PUBLISHABLE_KEY`. Keep
+   database credentials server-side and use `DATABASE_SSL=require`. Configure hosted
+   Auth redirect URLs and email confirmation settings for the public domain.
 4. Render installs/builds, applies pending migrations, and starts Fastify. Migrations
    are serialized and recorded so restarts do not rerun them.
 5. Check `/api/health`, `/api/ready`, and two snapshots at least three seconds apart.
@@ -104,7 +124,7 @@ and [scaling](https://render.com/docs/scaling). Use Supabase's [connection guide
 for current pooler settings.
 
 Never commit credentials or put them in frontend environment variables. There are
-no LLM or Redis dependencies on Day 1. Check those quotas before later integration.
+no LLM, chat, or Redis dependencies. These remain outside Day 2.
 
 Live deployment is not verified until the account setup and public-link checks
 above have completed.
@@ -156,3 +176,40 @@ For a real Auth check, load the local `.env` variables into the shell and run
 `npm run test:auth`. It creates and removes a temporary local account and appends
 one demo delivery. Mocked failure tests run in `npm test`; they do not replace this
 real Auth check. Public deployment still requires account access and live checks.
+
+## Predictions and leaderboard
+
+| Endpoint | Access and behavior |
+| --- | --- |
+| `GET /api/matches/demo/prediction-window` | Public, current next-over window |
+| `POST /api/matches/demo/predictions` | Authenticated, `{loopId, innings, over, bucket}`; 201 on creation |
+| `GET /api/matches/demo/predictions/me` | Authenticated, own current-loop choices/results |
+| `GET /api/matches/demo/leaderboard` | Public, current-loop top ten |
+
+Buckets are `0-5`, `6-10`, and `11+`; correct choices earn one point. Runs include
+all extras. Over 2 is offered during over 1 (including the initial pre-delivery
+screen). At each over boundary, the window for that over remains open until its
+first delivery, even a wide or no-ball; then the following over is offered. No
+window is offered past the innings' maximum overs or after match completion.
+
+Submission and delivery advancement lock the same match row. A stale window or
+duplicate returns 409; malformed input returns 422. Direct client prediction writes
+are denied by database grants and RLS. Settlement occurs inside the delivery
+transaction, updates only pending choices, and includes shortened final overs.
+Unstarted future overs are voided. Awards and top-ten rankings are isolated by
+loop; current and previous loops are retained with delivery history. Ties use
+case-sensitive display-name ordering (`COLLATE "C"`), then user UUID.
+
+## Verification status
+
+Day 2 unit/protocol tests include concurrent replay, duplicate/gap/mismatch handling,
+missing/expired/ahead cursors, heartbeat cleanup, bounded replay, slow clients, and
+50 local WebSocket clients receiving each tested ball within one second.
+PostgreSQL integration tests cover authorization policies, transaction rollback,
+restart replay, prediction races, first-ball extras, bucket boundaries, shortened
+and abandoned overs, stable awards, tie ordering, and loop retention.
+
+Real local Supabase Auth verification remains outstanding in this workspace because
+the Docker socket is inaccessible and passwordless sudo is unavailable. The real
+Auth test is included; run it after enabling Docker access. Public deployment is
+also outstanding until hosting account access and public-link verification are available.

@@ -3,6 +3,7 @@ import Fastify from 'fastify';
 import fastifyStatic from '@fastify/static';
 import { createAuthVerifier, publicConfig, type AuthVerifier } from './auth.js';
 import type { FastifyRequest } from 'fastify';
+import { PREDICTION_BUCKETS, type PredictionBucket } from '@krikbuzz/shared';
 import type { DeliveryInput, PublicConfig, HealthResponse } from '@krikbuzz/shared';
 import type { MatchStore } from './store.js';
 
@@ -22,7 +23,7 @@ export function createApp(options: { store?: MatchStore; staticRoot?: string; au
     if (!profile) throw Object.assign(new Error('Profile unavailable'), { statusCode: 403 });
     return profile;
   }
-  app.get('/api/me', async request => authenticate(request));
+  app.get('/api/me', async (request, reply) => { reply.header('Cache-Control', 'no-store'); return authenticate(request); });
   app.post('/api/matches/demo/simulate', async (request, reply) => {
     const profile = await authenticate(request);
     if (profile.role !== 'admin') return reply.code(403).send({ message: 'Admin access required' });
@@ -35,6 +36,34 @@ export function createApp(options: { store?: MatchStore; staticRoot?: string; au
     const delivery = await options.store.simulate(input);
     if (!delivery) return reply.code(409).send({ message: 'Match busy; try again' });
     return delivery;
+  });
+  app.get('/api/matches/demo/prediction-window', async (_request, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    if (!options.store?.window) return reply.code(503).send({ message: 'Match unavailable' });
+    return options.store.window();
+  });
+  app.get('/api/matches/demo/leaderboard', async (_request, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    if (!options.store?.leaderboard) return reply.code(503).send({ message: 'Match unavailable' });
+    return options.store.leaderboard();
+  });
+  app.get('/api/matches/demo/predictions/me', async (request, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    const profile = await authenticate(request);
+    if (!options.store?.predictions) return reply.code(503).send({ message: 'Match unavailable' });
+    return options.store.predictions(profile.userId);
+  });
+  app.post('/api/matches/demo/predictions', async (request, reply) => {
+    const profile = await authenticate(request);
+    const input = request.body as { loopId: number; innings: number; over: number; bucket: PredictionBucket } | null;
+    if (!input || typeof input !== 'object' || Array.isArray(input) ||
+        Object.keys(input).sort().join(',') !== 'bucket,innings,loopId,over' ||
+        !Number.isSafeInteger(input.loopId) || input.loopId < 1 || ![1, 2].includes(input.innings) ||
+        !Number.isInteger(input.over) || input.over < 1 || input.over > 20 || !PREDICTION_BUCKETS.includes(input.bucket)) {
+      return reply.code(422).send({ message: 'Invalid prediction input' });
+    }
+    if (!options.store?.predict) return reply.code(503).send({ message: 'Match unavailable' });
+    return reply.code(201).send(await options.store.predict(profile.userId, input));
   });
   const closeRealtime = attachRealtime(app.server, options.store);
   app.addHook('preClose', closeRealtime);

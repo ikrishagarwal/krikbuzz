@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "tsx watch --env-file-if-exists=../../.env src/index.ts",
-    "build": "tsup src/index.ts --format esm --target node24 --out-dir dist --clean --no-splitting",
+    "build": "tsup",
     "start": "node --env-file-if-exists=../../.env dist/index.js",
     "db:migrate": "tsx --env-file-if-exists=../../.env src/migrate.ts"
   },

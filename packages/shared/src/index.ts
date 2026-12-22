@@ -82,8 +82,8 @@ export type StreamEvent =
   | { type: 'ready'; seq: number }
   | { type: 'resync_required' }
   | { type: 'heartbeat' }
-  | { type: 'prediction_window' }
-  | { type: 'leaderboard' };
+  | { type: 'prediction_window'; loopId: number; seq: number }
+  | { type: 'leaderboard'; loopId: number; seq: number };
 export interface Replay { seq: number; oldest: number; deliveries: Delivery[] }
 
 export function applyStreamDelivery(snapshot: MatchSnapshot, delivery: Delivery): MatchSnapshot {
@@ -92,12 +92,12 @@ export function applyStreamDelivery(snapshot: MatchSnapshot, delivery: Delivery)
   const previous = snapshot.match.status === 'completed'
     ? initialMatch(snapshot.match.seq, snapshot.match.loopId + 1) : snapshot.match;
   const { state, delivery: expected } = applyDelivery(previous, delivery);
-  if (JSON.stringify(expected) !== JSON.stringify(delivery)) {
-    // Compare fields independently: JSON object key order is not a protocol constraint.
-    if (Object.keys(expected).some(key => JSON.stringify(expected[key as keyof Delivery]) !== JSON.stringify(delivery[key as keyof Delivery]))) {
-      throw new Error('Score mismatch');
-    }
-  }
+  const mismatch = Object.keys(expected).some(key => key !== 'scoreAfter' &&
+    expected[key as keyof Delivery] !== delivery[key as keyof Delivery]);
+  if (mismatch || expected.scoreAfter.runs !== delivery.scoreAfter.runs ||
+      expected.scoreAfter.wickets !== delivery.scoreAfter.wickets ||
+      expected.scoreAfter.legalBalls !== delivery.scoreAfter.legalBalls) throw new Error('Score mismatch');
+
   return { match: state, updatedAt: new Date().toISOString(), recentDeliveries:
     [...snapshot.recentDeliveries.filter(ball => ball.loopId === state.loopId), delivery].slice(-12) };
 }
@@ -105,3 +105,4 @@ import { applyDelivery, initialMatch } from './engine.js';
 
 export interface Profile { userId: string; name: string; role: 'fan' | 'admin' }
 export interface PublicConfig { supabaseUrl: string; supabasePublishableKey: string }
+export * from './predictions.js';
