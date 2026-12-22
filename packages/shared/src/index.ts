@@ -109,4 +109,5 @@ export interface PublicConfig { supabaseUrl: string; supabasePublishableKey: str
 export * from './predictions.js';
 
 export interface ChatMessage { id: string; matchId: string; userId: string; name: string; text: string; createdAt: string }
-export type SupplementaryEvent = { type: 'chat'; message: ChatMessage };
+export interface Commentary { id: string; matchId: string; loopId: number; seq: number; innings: number; text: string }
+export type SupplementaryEvent = { type: 'chat'; message: ChatMessage } | { type: 'commentary'; commentary: Commentary };

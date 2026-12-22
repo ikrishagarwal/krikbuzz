@@ -1,3 +1,6 @@
+import { BackgroundQueue } from './ai.js';
+import { generateTemplates, outcome, renderCommentary, TEMPLATE_VERSION, validTemplate } from './commentary.js';
+import type { Commentary } from '@krikbuzz/shared';
 import type { ChatMessage, SupplementaryEvent } from '@krikbuzz/shared';
 import type { Pool, PoolClient } from 'pg';
 import type { Delivery, MatchSnapshot, MatchState, Replay, DeliveryInput, Profile } from '@krikbuzz/shared';
@@ -5,6 +8,7 @@ import { predictionWindow, runsBucket, type PredictionWindow, type Prediction, t
 import { advanceMatch, initialMatch, applyDelivery } from './engine.js';
 
 export interface MatchStore {
+  commentary?(): Promise<Commentary[]>;
   chat?(): Promise<ChatMessage[]>;
   postChat?(profile: Profile, text: string): Promise<ChatMessage>;
   subscribeSupplementary?(listener: (event: SupplementaryEvent) => void): () => void;
@@ -21,6 +25,37 @@ export interface MatchStore {
 }
 
 export class PostgresMatchStore implements MatchStore {
+  private background = new BackgroundQueue();
+  flushBackground() { return this.background.flush(); }
+  async warmTemplates() {
+    const cached = await this.pool.query('SELECT outcome, template FROM public.commentary_templates WHERE version = $1', [TEMPLATE_VERSION]);
+    if (cached.rows.length === 5 && cached.rows.every(row => validTemplate(row.outcome, row.template))) return;
+    const batch = await generateTemplates();
+    if (batch) for (const [key, template] of Object.entries(batch)) {
+      await this.pool.query(`INSERT INTO public.commentary_templates (version, outcome, template) VALUES ($1, $2, $3)
+        ON CONFLICT (version, outcome) DO UPDATE SET template = EXCLUDED.template`, [TEMPLATE_VERSION, key, template]);
+    }
+  }
+  async commentary(): Promise<Commentary[]> {
+    const result = await this.pool.query(`SELECT 'demo:' || b.seq AS id, b.match_id AS "matchId", b.loop_id AS "loopId", b.seq::float8 AS seq, b.innings,
+      b.commentary AS text FROM public.balls b JOIN public.matches m ON m.id = b.match_id
+      WHERE b.match_id = 'demo' AND b.loop_id = m.loop_id AND b.commentary IS NOT NULL ORDER BY b.seq DESC LIMIT 50`);
+    return result.rows.reverse();
+  }
+  private async enrichCommentary(delivery: Delivery) {
+    const result = await this.pool.query('SELECT template FROM public.commentary_templates WHERE version = $1 AND outcome = $2', [TEMPLATE_VERSION, outcome(delivery)]);
+    const text = renderCommentary(delivery, result.rows[0]?.template);
+    const updated = await this.pool.query(`UPDATE public.balls SET commentary = $1 WHERE match_id = 'demo' AND seq = $2 AND commentary IS NULL RETURNING seq`, [text, delivery.seq]);
+    if (updated.rowCount) this.publishSupplementary({ type: 'commentary', commentary: { id: `demo:${delivery.seq}`, matchId: 'demo', loopId: delivery.loopId, seq: delivery.seq, innings: delivery.innings, text } });
+  }
+  async recoverEnrichment() {
+    const missing = await this.pool.query("SELECT delivery FROM public.balls WHERE match_id = 'demo' AND commentary IS NULL ORDER BY seq");
+    for (const row of missing.rows) await this.enrichCommentary(row.delivery);
+  }
+  startEnrichment() {
+    this.background.enqueue(() => this.recoverEnrichment());
+    this.background.enqueue(() => this.warmTemplates());
+  }
   private supplementary = new Set<(event: SupplementaryEvent) => void>();
   subscribeSupplementary(listener: (event: SupplementaryEvent) => void) {
     this.supplementary.add(listener); return () => { this.supplementary.delete(listener); };
@@ -152,6 +187,7 @@ export class PostgresMatchStore implements MatchStore {
       for (const listener of this.listeners) {
         try { listener(delivery); } catch { /* A subscriber cannot roll back a committed ball. */ }
       }
+      this.background.enqueue(() => this.enrichCommentary(delivery));
       return delivery;
     } catch (error) {
       await client.query('ROLLBACK');
