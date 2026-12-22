@@ -1,0 +1,12 @@
+/docs/Krikbuzz Live project plan.md
+/docs/Krikbuzz Live four-day implementation plan.md
+node_modules/
+dist/
+coverage/
+.env
+.env.*
+!.env.example
+*.log
+playwright-report/
+test-results/
+.DS_Store
