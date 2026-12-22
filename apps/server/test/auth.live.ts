@@ -1,0 +1,46 @@
+// Opt-in end-to-end test against real LOCAL Supabase Auth, never a hosted account.
+import { createClient } from '@supabase/supabase-js';
+import pg from 'pg';
+import { expect, test } from 'vitest';
+import { createApp } from '../src/app.js';
+import { PostgresMatchStore } from '../src/store.js';
+
+const url = process.env.SUPABASE_URL ?? '';
+const key = process.env.SUPABASE_PUBLISHABLE_KEY ?? '';
+const database = process.env.DATABASE_URL ?? '';
+if (!['localhost', '127.0.0.1'].includes(new URL(url).hostname) || !['localhost', '127.0.0.1'].includes(new URL(database).hostname)) {
+  throw new Error('Real Auth checks require a disposable local Supabase stack.');
+}
+test('real signup, metadata spoofing, login, refresh, fan denial, and admin simulation', async () => {
+  const auth = createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
+  const pool = new pg.Pool({ connectionString: database, ssl: false });
+  const store = new PostgresMatchStore(pool);
+  await store.seed();
+  const app = createApp({ store, config: { supabaseUrl: url, supabasePublishableKey: key } });
+  let userId: string | undefined;
+  try {
+    const email = `day2-${Date.now()}@example.com`;
+    const password = `Local-${Date.now()}-Test!`;
+    const signup = await auth.auth.signUp({ email, password, options: { data: { name: 'Auth test', role: 'admin' } } });
+    expect(signup.error).toBeNull();
+    userId = signup.data.user?.id;
+    expect(userId).toBeTruthy();
+    expect(signup.data.session).toBeTruthy();
+    await auth.auth.signOut();
+    const login = await auth.auth.signInWithPassword({ email, password });
+    expect(login.error).toBeNull();
+    const refresh = await auth.auth.refreshSession();
+    expect(refresh.error).toBeNull();
+    const headers = { authorization: `Bearer ${refresh.data.session!.access_token}` };
+    expect((await app.inject({ url: '/api/me', headers })).json().role).toBe('fan');
+    const payload = { runsBat: 0, extras: 0, extraType: 'none', wicket: null };
+    expect((await app.inject({ url: '/api/matches/demo/simulate', method: 'POST', headers, payload })).statusCode).toBe(403);
+    await pool.query("UPDATE public.profiles SET role = 'admin' WHERE user_id = $1", [userId]);
+    expect((await app.inject({ url: '/api/matches/demo/simulate', method: 'POST', headers, payload })).statusCode).toBe(200);
+    expect((await app.inject({ url: '/api/me', headers: { authorization: 'Bearer invalid' } })).statusCode).toBe(401);
+    expect((await auth.auth.signOut()).error).toBeNull();
+  } finally {
+    if (userId) await pool.query('DELETE FROM auth.users WHERE id = $1', [userId]);
+    await app.close(); await pool.end();
+  }
+}, 30000);

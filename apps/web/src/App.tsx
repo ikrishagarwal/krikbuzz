@@ -1,5 +1,8 @@
 import { useState } from 'react';
 import { formatOvers, type Delivery, type InningsScore, type MatchState } from '@krikbuzz/shared';
+import { Admin } from './Admin';
+import { Account } from './Account';
+import { useAuth } from './useAuth';
 import { useMatch } from './useMatch';
 
 function Brand() {
@@ -143,6 +146,7 @@ function Scorecard({ match, deliveries }: { match: MatchState; deliveries: Deliv
 }
 
 export function App() {
+  const auth = useAuth();
   const { snapshot, error, lastSynced, retry } = useMatch();
   return <>
     <a className="skip-link" href="#match">Skip to match</a>
@@ -156,6 +160,8 @@ export function App() {
         <p>{error}{snapshot ? ' The last received score is shown below.' : ''}</p></div><button type="button" onClick={retry}>Try again</button></div>}
       {!snapshot && !error && <section className="loading-panel" aria-busy="true" aria-label="Loading match"><div className="loading-stumps" aria-hidden="true"><i /><i /><i /></div><h2>Getting the match ready</h2><p>Fetching the latest score…</p></section>}
       {snapshot && <Scorecard match={snapshot.match} deliveries={snapshot.recentDeliveries} />}
+      <Account auth={auth} />
+      <Admin auth={auth} />
       <footer className="match-footer"><span>A new delivery every 2.5 seconds</span>
         <span>{lastSynced ? `Last received ${lastSynced.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}` : 'Waiting for match data'}</span>
       </footer>

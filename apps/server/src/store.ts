@@ -1,11 +1,13 @@
 import type { Pool, PoolClient } from 'pg';
-import type { Delivery, MatchSnapshot, MatchState, Replay } from '@krikbuzz/shared';
-import { advanceMatch, initialMatch } from './engine.js';
+import type { Delivery, MatchSnapshot, MatchState, Replay, DeliveryInput, Profile } from '@krikbuzz/shared';
+import { advanceMatch, initialMatch, applyDelivery } from './engine.js';
 
 export interface MatchStore {
   ready(): Promise<void>;
   snapshot(): Promise<MatchSnapshot>;
   replay?(since: number): Promise<Replay>;
+  profile?(userId: string): Promise<Profile | null>;
+  simulate?(input: DeliveryInput): Promise<Delivery | null>;
   subscribe?(listener: (delivery: Delivery) => void): () => void;
 }
 
@@ -28,6 +30,17 @@ export class PostgresMatchStore implements MatchStore {
     if (!result.rowCount) throw new Error('Demo match is not seeded');
     const row = result.rows[0];
     return { seq: Number(row.seq), oldest: Number(row.oldest), deliveries: row.deliveries };
+  }
+
+  async profile(userId: string): Promise<Profile | null> {
+    const result = await this.pool.query('SELECT user_id AS "userId", name, role FROM public.profiles WHERE user_id = $1', [userId]);
+    return result.rows[0] ?? null;
+  }
+
+  simulate(input: DeliveryInput): Promise<Delivery | null> {
+    const work = this.pending.then(() => this.advance(input));
+    this.pending = work.catch(() => undefined);
+    return work;
   }
 
   tick(): Promise<Delivery | null> {
@@ -72,7 +85,7 @@ export class PostgresMatchStore implements MatchStore {
     };
   }
 
-  private async advance(): Promise<Delivery | null> {
+  private async advance(input?: DeliveryInput): Promise<Delivery | null> {
     const client = await this.pool.connect();
     try {
       await client.query('BEGIN');
@@ -81,8 +94,13 @@ export class PostgresMatchStore implements MatchStore {
       const result = await client.query(`SELECT state, next_ball_at <= clock_timestamp() AS due
         FROM public.matches WHERE id = 'demo' FOR UPDATE`);
       if (!result.rowCount) throw new Error('Demo match is not seeded');
-      if (!result.rows[0].due) { await client.query('ROLLBACK'); return null; }
-      const { state, delivery } = advanceMatch(result.rows[0].state as MatchState);
+      if (!input && !result.rows[0].due) { await client.query('ROLLBACK'); return null; }
+      const previous = result.rows[0].state as MatchState;
+      const current = previous.status === 'completed' ? initialMatch(previous.seq, previous.loopId + 1) : previous;
+      let next;
+      try { next = input ? applyDelivery(current, input) : advanceMatch(previous); }
+      catch { throw Object.assign(new Error('Unsupported delivery input'), { statusCode: 422 }); }
+      const { state, delivery } = next;
       await this.saveDelivery(client, delivery);
       await client.query(`UPDATE public.matches SET state = $1, seq = $2, loop_id = $3, status = $4,
         next_ball_at = clock_timestamp() + interval '2.5 seconds', updated_at = clock_timestamp()

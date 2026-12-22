@@ -172,3 +172,13 @@ tfoot th, tfoot td { font-weight: 500; }
   .score-metrics { padding: 16px; }
   .score-metrics div + div { padding-left: 8px; }
 }
+
+.community-panel { margin-top: 24px; padding: 24px; background: white; border: 1px solid #dce5df; border-radius: 12px; }
+.community-panel h2 { margin-top: 0; font-size: 1.15rem; }
+.community-panel p { line-height: 1.5; }
+.account-form { display: flex; flex-wrap: wrap; gap: 14px; align-items: end; margin: 18px 0; }
+.account-form label { display: flex; flex: 1 1 180px; flex-direction: column; gap: 6px; font-size: .85rem; }
+.account-form input, .community-panel select { width: 100%; min-width: 0; padding: 10px; border: 1px solid #9aaea3; border-radius: 6px; font: inherit; }
+.community-panel button { padding: 10px 15px; border: 1px solid #176849; background: #edf8f0; color: #15573c; border-radius: 6px; font: inherit; cursor: pointer; }
+.community-panel button:disabled { cursor: default; opacity: .6; }
+.account-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }

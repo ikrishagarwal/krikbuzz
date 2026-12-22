@@ -1,11 +1,41 @@
 import { attachRealtime } from './realtime.js';
 import Fastify from 'fastify';
 import fastifyStatic from '@fastify/static';
-import type { HealthResponse } from '@krikbuzz/shared';
+import { createAuthVerifier, publicConfig, type AuthVerifier } from './auth.js';
+import type { FastifyRequest } from 'fastify';
+import type { DeliveryInput, PublicConfig, HealthResponse } from '@krikbuzz/shared';
 import type { MatchStore } from './store.js';
 
-export function createApp(options: { store?: MatchStore; staticRoot?: string } = {}) {
+export function createApp(options: { store?: MatchStore; staticRoot?: string; auth?: AuthVerifier; config?: PublicConfig } = {}) {
   const app = Fastify({ logger: process.env.NODE_ENV !== 'test' });
+  const config = options.config ?? publicConfig();
+  const auth = options.auth ?? createAuthVerifier(config);
+  app.get('/api/config', async () => config);
+  async function authenticate(request: FastifyRequest) {
+    const bearer = request.headers.authorization?.match(/^Bearer (\S+)$/i)?.[1];
+    let userId: string | null = null;
+    if (bearer && auth) {
+      try { userId = await auth.getUser(bearer); } catch { /* Fail closed. */ }
+    }
+    if (!userId) throw Object.assign(new Error('Sign in required'), { statusCode: 401 });
+    const profile = await options.store?.profile?.(userId);
+    if (!profile) throw Object.assign(new Error('Profile unavailable'), { statusCode: 403 });
+    return profile;
+  }
+  app.get('/api/me', async request => authenticate(request));
+  app.post('/api/matches/demo/simulate', async (request, reply) => {
+    const profile = await authenticate(request);
+    if (profile.role !== 'admin') return reply.code(403).send({ message: 'Admin access required' });
+    const input = request.body as DeliveryInput | null;
+    if (!input || typeof input !== 'object' || Array.isArray(input) ||
+        Object.keys(input).sort().join(',') !== 'extraType,extras,runsBat,wicket') {
+      return reply.code(422).send({ message: 'Unsupported delivery input' });
+    }
+    if (!options.store?.simulate) return reply.code(503).send({ message: 'Match unavailable' });
+    const delivery = await options.store.simulate(input);
+    if (!delivery) return reply.code(409).send({ message: 'Match busy; try again' });
+    return delivery;
+  });
   const closeRealtime = attachRealtime(app.server, options.store);
   app.addHook('preClose', closeRealtime);
   app.get('/api/health', async (): Promise<HealthResponse> => ({

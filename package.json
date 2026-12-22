@@ -18,7 +18,10 @@
     "test": "vitest run",
     "test:integration": "vitest run --config vitest.integration.config.ts",
     "test:browser": "playwright test",
-    "db:migrate": "npm run db:migrate -w @krikbuzz/server"
+    "db:migrate": "npm run db:migrate -w @krikbuzz/server",
+    "test:auth": "vitest run --config vitest.auth.config.ts",
+    "supabase:start": "supabase start",
+    "supabase:stop": "supabase stop"
   },
   "devDependencies": {
     "@playwright/test": "1.66.1",

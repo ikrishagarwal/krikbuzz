@@ -102,3 +102,6 @@ export function applyStreamDelivery(snapshot: MatchSnapshot, delivery: Delivery)
     [...snapshot.recentDeliveries.filter(ball => ball.loopId === state.loopId), delivery].slice(-12) };
 }
 import { applyDelivery, initialMatch } from './engine.js';
+
+export interface Profile { userId: string; name: string; role: 'fan' | 'admin' }
+export interface PublicConfig { supabaseUrl: string; supabasePublishableKey: string }

@@ -110,3 +110,49 @@ Live deployment is not verified until the account setup and public-link checks
 above have completed.
 
 The planning documents in `docs/` are intentionally ignored.
+
+## Day 2 local authentication
+
+Use full local Supabase for manual testing ([Supabase local development](https://supabase.com/docs/guides/local-development)).
+The npm-installed CLI requires Docker access. Stop the old Postgres service first:
+
+```sh
+docker compose stop db
+npm run supabase:start
+npx supabase status
+```
+
+Stopping preserves the old database volume. Both stacks use port 54322, so run
+only one at a time. Set `DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:54322/postgres`,
+`DATABASE_SSL=disable`, `SUPABASE_URL=http://127.0.0.1:54321`, and the public
+publishable key (or legacy anon key) from status in `.env`. Then run
+`npm run db:migrate` and `npm run dev`. Do not run `scripts/local-auth.sql`
+against full Supabase; that file is only the PostgreSQL-only test compatibility shim.
+
+`supabase/config.jsonc` disables CLI application migrations and seeding. The existing
+npm migration runner is authoritative. Local email signup requires no confirmation.
+Hosted projects keep their own confirmation rules; the UI asks users to check their
+email when signup returns no session. Configure the hosted Site URL/redirect allowlist
+for the public app origin. Stop with `npm run supabase:stop`; do not delete volumes.
+To return to isolated Postgres tests, stop Supabase and `docker compose up -d --wait`.
+
+The browser receives only the Supabase URL and publishable key from `/api/config`.
+The SDK refreshes sessions. Protected backend routes validate tokens with
+[Supabase getUser](https://supabase.com/docs/reference/javascript/auth-getuser),
+then read the current database profile role. User metadata never authorizes admin
+access. To promote a local test account, run trusted SQL in Studio:
+
+```sql
+UPDATE public.profiles SET role = 'admin' WHERE user_id = 'YOUR_USER_UUID';
+```
+
+`GET /api/me` requires login. `POST /api/matches/demo/simulate` requires admin and
+accepts exactly `{runsBat, extras, extraType, wicket}`. Unsupported combinations
+return 422, missing/invalid tokens return 401, and fans receive 403. Automatic and
+manual deliveries share a transaction and post-commit publication queue; manual
+deliveries reset the persisted automatic deadline.
+
+For a real Auth check, load the local `.env` variables into the shell and run
+`npm run test:auth`. It creates and removes a temporary local account and appends
+one demo delivery. Mocked failure tests run in `npm test`; they do not replace this
+real Auth check. Public deployment still requires account access and live checks.
