@@ -7,7 +7,7 @@
   --navy: #17324d;
   --blue: #1769aa;
   --green: #177245;
-  --gray: #64748b;
+  --gray: #58687e;
   --rule: #e3eaf0;
 }
 * { box-sizing: border-box; }
@@ -214,3 +214,17 @@ tfoot th, tfoot td { font-weight: 500; }
 .innings-summary h4 { margin-bottom: 8px; }
 .innings-summary ul { padding-left: 20px; }
 @media (max-width: 700px) { .conversation-grid { grid-template-columns: 1fr; gap: 16px; } .conversation-panel { padding: 18px; } .conversation > .section-title { align-items: start; flex-direction: column; gap: 8px; } }
+
+:focus-visible { outline: 3px solid var(--blue); outline-offset: 4px; }
+#match:focus { outline: none; }
+.connection-status { color: var(--gray); margin-bottom: 16px; font-size: 14px; }
+.resource-error { color: #684a10; background: #fff7e5; border: 1px solid #e4c98e; border-radius: 6px; padding: 12px; margin-bottom: 14px; }
+.resource-error button { margin-top: 8px; padding: 8px 12px; color: inherit; background: white; border: 1px solid #997626; border-radius: 5px; }
+.form-error { color: #a32332; margin-top: 12px; }
+.account-form input, .community-panel select { font-size: 16px; }
+.community-panel, .conversation-panel { overflow-wrap: anywhere; }
+.account-form label { min-width: 0; }
+@media (max-width: 380px) {
+  .header-inner { gap: 12px; flex-wrap: wrap; }
+  .scorecard-heading, .section-title { flex-wrap: wrap; }
+}

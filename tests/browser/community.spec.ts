@@ -42,7 +42,7 @@ test('signup confirmation, login, prediction locking, settlement, resource recov
   await page.getByLabel('Email', { exact: true }).fill('fan@example.com');
   await page.getByLabel('Password', { exact: true }).fill('Local-password-123');
   await page.getByRole('button', { name: 'Create account', exact: true }).click();
-  await expect(page.getByRole('status')).toContainText('Check your email');
+  await expect(page.locator('#account-status')).toContainText('Check your email');
   await page.getByRole('button', { name: 'Already registered? Log in' }).click();
   await page.getByLabel('Email', { exact: true }).fill('fan@example.com');
   await page.getByLabel('Password', { exact: true }).fill('Local-password-123');

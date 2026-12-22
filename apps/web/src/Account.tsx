@@ -31,13 +31,13 @@ export function Account({ auth }: { auth: AuthState }) {
     {auth.session ? <div className="account-row"><p>{auth.profile ? `${auth.profile.name} · ${auth.profile.role}` : 'Loading profile…'}</p>
       <button type="button" onClick={() => { void logout(); }}>Log out</button></div>
       : <><p>Sign in to predict the next over. Match viewing is open to everyone.</p>
-        {auth.client && <><form className="account-form" onSubmit={event => { void submit(event); }}>
+        {auth.client && <><form aria-describedby={message || auth.error ? 'account-status' : undefined} className="account-form" onSubmit={event => { void submit(event); }}>
           {signup && <label>Display name<input name="name" required maxLength={80} autoComplete="nickname" /></label>}
           <label>Email<input name="email" type="email" required autoComplete="email" /></label>
           <label>Password<input name="password" type="password" required minLength={8} maxLength={128} autoComplete={signup ? 'new-password' : 'current-password'} /></label>
           <button disabled={busy}>{busy ? 'Please wait…' : signup ? 'Create account' : 'Log in'}</button>
         </form><button type="button" onClick={() => { setSignup(!signup); setMessage(''); }}>{signup ? 'Already registered? Log in' : 'Create an account'}</button></>}
       </>}
-    {(message || auth.error) && <p role="status">{message || auth.error}</p>}
+    {(message || auth.error) && <p id="account-status" role="status">{message || auth.error}</p>}
   </section>;
 }

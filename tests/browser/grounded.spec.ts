@@ -9,6 +9,7 @@ const token = `${Buffer.from('{"alg":"HS256"}').toString('base64url')}.${Buffer.
 test('supplementary events merge, reject stale loops, recover over REST, and never move the ball cursor', async ({ page }, testInfo) => {
   let send!: (event: unknown) => void;
   let available = false;
+  let connections = 0;
   let current = { match: first.state, recentDeliveries: [first.delivery], updatedAt: '' };
   const commentary = { id: 'demo:1', matchId: 'demo', loopId: 1, seq: 1, innings: 1, text: 'A quiet start from the crease.' };
   const summary = { id: 'demo:1:1', matchId: 'demo', loopId: 1, innings: 1, text: 'Mumbai finished on 120/10.', highlights: ['Aarav led the batting.'] };
@@ -20,15 +21,19 @@ test('supplementary events merge, reject stale loops, recover over REST, and nev
   await page.route('**/api/matches/demo/commentary', route => route.fulfill(available ? { json: [commentary] } : { status: 503, json: {} }));
   await page.route('**/api/matches/demo/summaries', route => route.fulfill({ json: [summary] }));
   await page.routeWebSocket('**/ws?**', ws => {
+    connections++;
     send = event => ws.send(JSON.stringify(event));
     send({ type: 'ready', seq: current.match.seq });
   });
   await page.goto('/');
-  await expect(page.getByRole('button', { name: 'Retry conversation' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Retry commentary' })).toBeVisible();
+  await expect(page.getByRole('region', { name: 'Match chat' })).toContainText('<script>alert(1)</script>');
+  await expect(page.getByRole('region', { name: 'Innings summaries' })).toContainText(summary.text);
   available = true;
-  await page.getByRole('button', { name: 'Retry conversation' }).click();
+  await page.getByRole('button', { name: 'Retry commentary' }).click();
   const feed = page.getByRole('region', { name: 'Live commentary' });
   await expect(feed).toContainText(commentary.text);
+  expect(connections).toBe(1);
   send({ type: 'commentary', commentary }); send({ type: 'commentary', commentary });
   send({ type: 'commentary', commentary: { ...commentary, id: 'demo:999', loopId: 9, seq: 999, text: 'Stale commentary' } });
   send({ type: 'summary', summary }); send({ type: 'summary', summary });
@@ -45,7 +50,7 @@ test('supplementary events merge, reject stale loops, recover over REST, and nev
   // REST reconnect to a new loop must clear old resources even if supplementary reads fail.
   current = { match: initialMatch(2, 2), recentDeliveries: [], updatedAt: '' }; available = false;
   await page.evaluate(() => window.dispatchEvent(new Event('online')));
-  await expect(page.getByRole('button', { name: 'Retry conversation' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Retry commentary' })).toBeVisible();
   await expect(feed).not.toContainText(commentary.text);
   await expect(page.getByRole('region', { name: 'Innings summaries' })).not.toContainText(summary.text);
 });
@@ -63,7 +68,7 @@ test('signed-in chat and Ask preserve input on error and show grounded answers',
   await page.route('**/api/matches/demo/chat', route => {
     if (route.request().method() === 'GET') return route.fulfill({ json: [] });
     expect(route.request().headers().authorization).toBe(`Bearer ${token}`);
-    return route.fulfill(fail ? { status: 422, json: { message: 'Message rejected.' } } : { status: 201, json: { id: '1' } });
+    return route.fulfill(fail ? { status: 422, json: { message: 'Message rejected.' } } : { status: 201, json: { id: '1', userId: user.id, name: 'Test fan', text: 'A fine opening spell' } });
   });
   await page.route('**/api/matches/demo/ask', route => {
     expect(route.request().postDataJSON()).toEqual({ question: 'What is the current score?' });
@@ -87,4 +92,33 @@ test('signed-in chat and Ask preserve input on error and show grounded answers',
   await expect(page.getByRole('region', { name: 'Ask the scorebook' })).toContainText('Loop 1 · Delivery 1');
   await page.getByRole('button', { name: 'Post message', exact: true }).click();
   await expect(page.getByLabel('Your message')).toHaveValue('');
+  await expect(page.getByRole('region', { name: 'Match chat' })).toContainText('A fine opening spell');
+});
+
+test('chat and summaries failures have separate retries while commentary stays visible', async ({ page }) => {
+  let chatFailed = true;
+  let summariesFailed = true;
+  let connections = 0;
+  await page.route('**/api/config', route => route.fulfill({ json: { supabaseUrl: '', supabasePublishableKey: '' } }));
+  await page.route('**/api/matches/demo', route => route.fulfill({ json: { match: first.state, recentDeliveries: [first.delivery], updatedAt: '' } }));
+  await page.route('**/api/matches/demo/prediction-window', route => route.fulfill({ json: { matchId: 'demo', loopId: 1, innings: 1, over: 2, open: true } }));
+  await page.route('**/api/matches/demo/leaderboard', route => route.fulfill({ json: { matchId: 'demo', loopId: 1, entries: [] } }));
+  await page.route('**/api/matches/demo/commentary', route => route.fulfill({ json: [{ id: 'demo:1', matchId: 'demo', loopId: 1, seq: 1, innings: 1, text: 'A quiet start.' }] }));
+  await page.route('**/api/matches/demo/chat', route => route.fulfill(chatFailed ? { status: 503, json: {} } : { json: [{ id: '1', name: 'A fan', text: 'Recovered message' }] }));
+  await page.route('**/api/matches/demo/summaries', route => route.fulfill(summariesFailed ? { status: 503, json: {} } : { json: [] }));
+  await page.routeWebSocket('**/ws?**', ws => { connections++; ws.send(JSON.stringify({ type: 'ready', seq: 1 })); });
+  await page.goto('/');
+  await expect(page.getByRole('region', { name: 'Live commentary' })).toContainText('A quiet start.');
+  await expect(page.getByRole('button', { name: 'Retry chat' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Retry summaries' })).toBeVisible();
+  await expect(page.getByRole('region', { name: 'Match chat' })).not.toContainText('No messages yet');
+  await expect(page.getByRole('region', { name: 'Innings summaries' })).not.toContainText('The first summary arrives');
+  chatFailed = false;
+  await page.getByRole('button', { name: 'Retry chat' }).click();
+  await expect(page.getByRole('region', { name: 'Match chat' })).toContainText('Recovered message');
+  await expect(page.getByRole('button', { name: 'Retry summaries' })).toBeVisible();
+  summariesFailed = false;
+  await page.getByRole('button', { name: 'Retry summaries' }).click();
+  await expect(page.getByRole('region', { name: 'Innings summaries' })).toContainText('The first summary arrives');
+  expect(connections).toBe(1);
 });

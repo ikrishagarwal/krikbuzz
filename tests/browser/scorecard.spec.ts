@@ -68,9 +68,11 @@ test('failed updates keep the last score visible and retry resumes updates', asy
   await page.goto('/');
   const score = page.getByRole('region', { name: 'Current innings score' });
   await expect(score).toContainText('4/0');
+  await expect(page.getByLabel('Score connection')).toHaveText('Live score connection');
   failed = true;
   await page.evaluate(() => window.dispatchEvent(new Event('offline')));
   await expect(page.locator('.error-banner')).toContainText('Score updates paused', { timeout: 8000 });
+  await expect(page.getByLabel('Score connection')).toContainText('Offline');
   await expect(score).toContainText('4/0');
   recovered = true;
   await page.getByRole('button', { name: 'Try again' }).click();

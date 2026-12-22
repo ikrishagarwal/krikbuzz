@@ -13,7 +13,7 @@ function Brand() {
       <path d="M9 24V10m7 14V10m7 14V10M7 7h8m2 0h8" stroke="currentColor" strokeWidth="3" strokeLinecap="round" />
       <circle cx="25" cy="24" r="3" fill="currentColor" />
     </svg>
-    <span>Krikbuzz<span className="brand-live">Live</span></span>
+    <span>Krikbuzz{' '}<span className="brand-live">Live</span></span>
   </a>;
 }
 
@@ -92,7 +92,7 @@ function RecentBalls({ deliveries, innings }: { deliveries: Delivery[]; innings:
 function BattingTable({ score, active }: { score: InningsScore; active: boolean }) {
   return <section className="table-section" aria-labelledby="batting-title">
     <div className="section-title"><h2 id="batting-title">Batting</h2><span>Runs from the crease</span></div>
-    <div className="table-scroll"><table>
+    <div className="table-scroll" tabIndex={0} role="region" aria-label="Scrollable scorecard"><table>
       <caption className="sr-only">Batting scorecard</caption>
       <thead><tr><th scope="col">Batter</th><th scope="col">R</th><th scope="col">B</th><th scope="col">4s</th><th scope="col">6s</th><th scope="col">SR</th></tr></thead>
       <tbody>{score.batters.slice(0, score.nextBatter).map((batter, index) => {
@@ -115,7 +115,7 @@ function BowlingTable({ score }: { score: InningsScore }) {
   const bowlers = score.bowlers.filter(bowler => bowler.legalBalls > 0 || bowler.runs > 0 || bowler.wickets > 0);
   return <section className="table-section bowling-section" aria-labelledby="bowling-title">
     <div className="section-title"><h2 id="bowling-title">Bowling</h2><span>Figures so far</span></div>
-    {bowlers.length ? <div className="table-scroll"><table>
+    {bowlers.length ? <div className="table-scroll" tabIndex={0} role="region" aria-label="Scrollable scorecard"><table>
       <caption className="sr-only">Bowling figures</caption>
       <thead><tr><th scope="col">Bowler</th><th scope="col">O</th><th scope="col">R</th><th scope="col">W</th><th scope="col">Econ</th></tr></thead>
       <tbody>{bowlers.map(bowler => <tr key={bowler.name}>
@@ -154,12 +154,13 @@ export function App() {
   return <>
     <a className="skip-link" href="#match">Skip to match</a>
     <header className="site-header"><div className="header-inner"><Brand /><span className="demo-label">The demo ground</span></div></header>
-    <main id="match" className="page-shell">
+    <main id="match" className="page-shell" tabIndex={-1}>
       <div className="fixture-heading"><div><p className="fixture-meta">Twenty20 cricket</p>
         <h1>Mumbai Mariners <span>vs</span> Chennai Chargers</h1>
         <p className="fixture-subtitle">A fictional fixture. Every delivery, in view.</p>
       </div><span className="fixture-tag">Demo match</span></div>
-      {error && <div className="error-banner" role="status"><div><strong>{snapshot ? 'Score updates paused' : 'Match unavailable'}</strong>
+      <p className="connection-status" role="status" aria-live="polite" aria-atomic="true" aria-label="Score connection">{({ connecting: 'Connecting to live scores…', live: 'Live score connection', reconnecting: 'Reconnecting to live scores…', offline: 'Offline. Showing the last received score.' })[match.connection]}</p>
+      {error && <div className="error-banner"><div><strong>{snapshot ? 'Score updates paused' : 'Match unavailable'}</strong>
         <p>{error}{snapshot ? ' The last received score is shown below.' : ''}</p></div><button type="button" onClick={retry}>Try again</button></div>}
       {!snapshot && !error && <section className="loading-panel" aria-busy="true" aria-label="Loading match"><div className="loading-stumps" aria-hidden="true"><i /><i /><i /></div><h2>Getting the match ready</h2><p>Fetching the latest score…</p></section>}
       {snapshot && <Scorecard match={snapshot.match} deliveries={snapshot.recentDeliveries} />}
