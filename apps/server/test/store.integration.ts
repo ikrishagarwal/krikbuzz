@@ -132,6 +132,14 @@ describe('profile and public data policies', () => {
       await expect(client.query("UPDATE public.profiles SET role = 'admin' WHERE user_id = $1", [user])).rejects.toThrow('permission denied');
     } finally { await client.query('ROLLBACK'); client.release(); }
   });
+  test('clients cannot alter migration history', async () => {
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('SET LOCAL ROLE authenticated');
+      await expect(client.query('DELETE FROM public.schema_migrations')).rejects.toThrow('permission denied');
+    } finally { await client.query('ROLLBACK'); client.release(); }
+  });
   test('anonymous users can read match data but cannot write it or read profiles', async () => {
     const client = await pool.connect();
     try {

@@ -33,6 +33,8 @@ trusted database administrator may promote a profile to admin. Signup/login UI i
 npm run typecheck
 npm test
 npm run build
+npx playwright install chromium
+npm run test:browser
 ```
 
 Integration tests require a **disposable database named `krikbuzz_test`** and clear
@@ -43,7 +45,9 @@ docker compose exec db createdb -U postgres krikbuzz_test
 TEST_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:54322/krikbuzz_test npm run test:integration
 ```
 
-CI runs scoring/API tests and integration tests against PostgreSQL 17.
+CI runs scoring/API tests, integration tests against PostgreSQL 17, and Chromium
+checks at desktop and mobile viewport sizes. Browser tests intercept snapshots
+to exercise polling, outages, retry, loading, and innings selection deterministically.
 
 ## Match pipeline
 

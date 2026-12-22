@@ -9,6 +9,8 @@ export async function migrate(pool: Pool, directory: string) {
     await client.query(`CREATE TABLE IF NOT EXISTS public.schema_migrations (
       name text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now()
     )`);
+    await client.query('ALTER TABLE public.schema_migrations ENABLE ROW LEVEL SECURITY');
+    await client.query('REVOKE ALL ON public.schema_migrations FROM PUBLIC, anon, authenticated');
     for (const name of (await readdir(directory)).filter(name => /^\d+.*\.sql$/.test(name)).sort()) {
       const existing = await client.query('SELECT name FROM public.schema_migrations WHERE name = $1', [name]);
       if (existing.rowCount) continue;

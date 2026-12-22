@@ -9,7 +9,7 @@
     "dev": "concurrently -k -n api,web \"npm run dev -w @krikbuzz/server\" \"npm run dev -w @krikbuzz/web\"",
     "build": "npm run build -w @krikbuzz/web && npm run build -w @krikbuzz/server",
     "start": "npm run start -w @krikbuzz/server",
-    "typecheck": "tsc --noEmit -p apps/server && tsc --noEmit -p apps/web && tsc --noEmit -p packages/shared",
+    "typecheck": "tsc --noEmit -p apps/server && tsc --noEmit -p apps/web && tsc --noEmit -p packages/shared && tsc --noEmit -p tsconfig.tools.json",
     "test": "vitest run",
     "test:integration": "vitest run --config vitest.integration.config.ts",
     "test:browser": "playwright test",
