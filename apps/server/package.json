@@ -12,8 +12,13 @@
   "dependencies": {
     "@fastify/static": "11.0.0",
     "@krikbuzz/shared": "*",
+    "@supabase/supabase-js": "^2.121.0",
     "fastify": "^5.12.10",
-    "pg": "8.23.1"
+    "pg": "8.23.1",
+    "ws": "^8.23.4"
   },
-  "devDependencies": { "tsup": "^8.5.0", "tsx": "^4.20.0" }
+  "devDependencies": {
+    "tsup": "^8.5.0",
+    "tsx": "^4.20.0"
+  }
 }

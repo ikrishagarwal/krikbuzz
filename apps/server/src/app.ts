@@ -1,3 +1,4 @@
+import { attachRealtime } from './realtime.js';
 import Fastify from 'fastify';
 import fastifyStatic from '@fastify/static';
 import type { HealthResponse } from '@krikbuzz/shared';
@@ -5,6 +6,8 @@ import type { MatchStore } from './store.js';
 
 export function createApp(options: { store?: MatchStore; staticRoot?: string } = {}) {
   const app = Fastify({ logger: process.env.NODE_ENV !== 'test' });
+  const closeRealtime = attachRealtime(app.server, options.store);
+  app.addHook('preClose', closeRealtime);
   app.get('/api/health', async (): Promise<HealthResponse> => ({
     status: 'ok', service: 'krikbuzz-live',
   }));

@@ -75,3 +75,30 @@ export interface MatchSnapshot {
 export function formatOvers(legalBalls: number): string {
   return `${Math.floor(legalBalls / 6)}.${legalBalls % 6}`;
 }
+
+export * from './engine.js';
+export type StreamEvent =
+  | { type: 'ball'; delivery: Delivery }
+  | { type: 'ready'; seq: number }
+  | { type: 'resync_required' }
+  | { type: 'heartbeat' }
+  | { type: 'prediction_window' }
+  | { type: 'leaderboard' };
+export interface Replay { seq: number; oldest: number; deliveries: Delivery[] }
+
+export function applyStreamDelivery(snapshot: MatchSnapshot, delivery: Delivery): MatchSnapshot {
+  if (delivery.seq <= snapshot.match.seq) return snapshot;
+  if (delivery.seq !== snapshot.match.seq + 1) throw new Error('Sequence gap');
+  const previous = snapshot.match.status === 'completed'
+    ? initialMatch(snapshot.match.seq, snapshot.match.loopId + 1) : snapshot.match;
+  const { state, delivery: expected } = applyDelivery(previous, delivery);
+  if (JSON.stringify(expected) !== JSON.stringify(delivery)) {
+    // Compare fields independently: JSON object key order is not a protocol constraint.
+    if (Object.keys(expected).some(key => JSON.stringify(expected[key as keyof Delivery]) !== JSON.stringify(delivery[key as keyof Delivery]))) {
+      throw new Error('Score mismatch');
+    }
+  }
+  return { match: state, updatedAt: new Date().toISOString(), recentDeliveries:
+    [...snapshot.recentDeliveries.filter(ball => ball.loopId === state.loopId), delivery].slice(-12) };
+}
+import { applyDelivery, initialMatch } from './engine.js';

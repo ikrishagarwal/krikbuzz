@@ -1,14 +1,40 @@
 import type { Pool, PoolClient } from 'pg';
-import type { Delivery, MatchSnapshot, MatchState } from '@krikbuzz/shared';
+import type { Delivery, MatchSnapshot, MatchState, Replay } from '@krikbuzz/shared';
 import { advanceMatch, initialMatch } from './engine.js';
 
 export interface MatchStore {
   ready(): Promise<void>;
   snapshot(): Promise<MatchSnapshot>;
+  replay?(since: number): Promise<Replay>;
+  subscribe?(listener: (delivery: Delivery) => void): () => void;
 }
 
 export class PostgresMatchStore implements MatchStore {
+  private listeners = new Set<(delivery: Delivery) => void>();
+  private pending: Promise<unknown> = Promise.resolve();
   constructor(private readonly pool: Pool) {}
+
+  subscribe(listener: (delivery: Delivery) => void) {
+    this.listeners.add(listener);
+    return () => { this.listeners.delete(listener); };
+  }
+
+  async replay(since: number): Promise<Replay> {
+    const result = await this.pool.query(`SELECT seq,
+      coalesce((SELECT min(seq) FROM public.balls WHERE match_id = m.id), m.seq + 1) AS oldest,
+      coalesce((SELECT jsonb_agg(b.delivery ORDER BY b.seq) FROM (
+        SELECT seq, delivery FROM public.balls WHERE match_id = m.id AND seq > $1 ORDER BY seq LIMIT 4097
+      ) b), '[]'::jsonb) AS deliveries FROM public.matches m WHERE id = 'demo'`, [since]);
+    if (!result.rowCount) throw new Error('Demo match is not seeded');
+    const row = result.rows[0];
+    return { seq: Number(row.seq), oldest: Number(row.oldest), deliveries: row.deliveries };
+  }
+
+  tick(): Promise<Delivery | null> {
+    const work = this.pending.then(() => this.advance());
+    this.pending = work.catch(() => undefined);
+    return work;
+  }
 
   async seed() {
     const state = initialMatch();
@@ -46,7 +72,7 @@ export class PostgresMatchStore implements MatchStore {
     };
   }
 
-  async tick(): Promise<Delivery | null> {
+  private async advance(): Promise<Delivery | null> {
     const client = await this.pool.connect();
     try {
       await client.query('BEGIN');
@@ -66,6 +92,9 @@ export class PostgresMatchStore implements MatchStore {
         await client.query("DELETE FROM public.balls WHERE match_id = 'demo' AND loop_id < $1", [state.loopId - 1]);
       }
       await client.query('COMMIT');
+      for (const listener of this.listeners) {
+        try { listener(delivery); } catch { /* A subscriber cannot roll back a committed ball. */ }
+      }
       return delivery;
     } catch (error) {
       await client.query('ROLLBACK');
@@ -75,11 +104,11 @@ export class PostgresMatchStore implements MatchStore {
 
   private async saveDelivery(client: PoolClient, delivery: Delivery) {
     await client.query(`INSERT INTO public.balls
-      (match_id, seq, loop_id, innings, "over", ball, batter, bowler, runs_bat, extras, extra_type, wicket, legal, score_after)
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`, [
+      (match_id, seq, loop_id, innings, "over", ball, batter, bowler, runs_bat, extras, extra_type, wicket, legal, score_after, delivery)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`, [
       delivery.matchId, delivery.seq, delivery.loopId, delivery.innings, delivery.over, delivery.ball,
       delivery.batter, delivery.bowler, delivery.runsBat, delivery.extras, delivery.extraType,
-      delivery.wicket, delivery.legal, JSON.stringify(delivery.scoreAfter),
+      delivery.wicket, delivery.legal, JSON.stringify(delivery.scoreAfter), JSON.stringify(delivery),
     ]);
   }
 }

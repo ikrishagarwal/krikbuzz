@@ -9,6 +9,12 @@ function snapshot(result = first): MatchSnapshot {
   return { match: result.state, recentDeliveries: [result.delivery], updatedAt: new Date().toISOString() };
 }
 
+test.beforeEach(async ({ page }) => {
+  await page.routeWebSocket('**/ws?**', ws => {
+    ws.send(JSON.stringify({ type: 'ready', seq: first.state.seq }));
+  });
+});
+
 test('renders a readable scorecard with no page overflow', async ({ page }, testInfo) => {
   await page.route('**/api/matches/demo', route => route.fulfill({ json: snapshot() }));
   await page.goto('/');
@@ -22,13 +28,18 @@ test('renders a readable scorecard with no page overflow', async ({ page }, test
   await page.screenshot({ path: testInfo.outputPath('scorecard.png'), fullPage: true });
 });
 
-test('polling advances the displayed score', async ({ page }) => {
-  let advanced = false;
-  await page.route('**/api/matches/demo', route => route.fulfill({ json: snapshot(advanced ? second : first) }));
+test('WebSocket delivery advances the displayed score', async ({ page }) => {
+  let send: (() => void) | undefined;
+  await page.routeWebSocket('**/ws?**', ws => {
+    ws.send(JSON.stringify({ type: 'ready', seq: first.state.seq }));
+    send = () => ws.send(JSON.stringify({ type: 'ball', delivery: second.delivery }));
+  });
+  await page.route('**/api/matches/demo', route => route.fulfill({ json: snapshot() }));
   await page.goto('/');
   const score = page.getByRole('region', { name: 'Current innings score' });
   await expect(score).toContainText('4/0');
-  advanced = true;
+  await expect.poll(() => Boolean(send)).toBe(true);
+  send!();
   await expect(score).toContainText('10/0', { timeout: 8000 });
 });
 
@@ -54,6 +65,7 @@ test('failed updates keep the last score visible and retry resumes updates', asy
   const score = page.getByRole('region', { name: 'Current innings score' });
   await expect(score).toContainText('4/0');
   failed = true;
+  await page.evaluate(() => window.dispatchEvent(new Event('offline')));
   await expect(page.getByRole('status')).toContainText('Score updates paused', { timeout: 8000 });
   await expect(score).toContainText('4/0');
   recovered = true;
