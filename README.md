@@ -17,7 +17,9 @@ Public viewing needs no login. The profile trigger defaults every signup to fan,
 ignoring role metadata. Only a trusted database administrator may grant admin.
 
 For hosted Supabase, use the Session pooler URI from its Connect panel in the backend's
-`DATABASE_URL` with `DATABASE_SSL=require`. Percent-encode reserved password characters.
+`DATABASE_URL` with `DATABASE_SSL=require` (encrypted; skips certificate validation to match
+Supabase's self-signed pooler chain). Use `DATABASE_SSL=verify` with a trusted CA to enforce
+certificate validation, or `disable` for local Postgres. Percent-encode reserved password characters.
 Set the matching hosted `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY`.
 
 The existing PostgreSQL-only container remains available for isolated database tests.
