@@ -5,7 +5,7 @@ services:
     region: singapore
     plan: free
     buildCommand: npm ci --include=dev && npm run build
-    startCommand: npm start
+    startCommand: npm run db:migrate && npm start
     healthCheckPath: /api/ready
     envVars:
       - key: NODE_VERSION
