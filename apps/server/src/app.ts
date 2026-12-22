@@ -1,3 +1,4 @@
+import { SlidingWindow, plainText, wordListAllows } from './community.js';
 import { attachRealtime } from './realtime.js';
 import Fastify from 'fastify';
 import fastifyStatic from '@fastify/static';
@@ -64,6 +65,21 @@ export function createApp(options: { store?: MatchStore; staticRoot?: string; au
     }
     if (!options.store?.predict) return reply.code(503).send({ message: 'Match unavailable' });
     return reply.code(201).send(await options.store.predict(profile.userId, input));
+  });
+  const chatLimiter = new SlidingWindow(5, 10000);
+  app.get('/api/matches/demo/chat', async (_request, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    if (!options.store?.chat) return reply.code(503).send({ message: 'Chat unavailable' });
+    return options.store.chat();
+  });
+  app.post('/api/matches/demo/chat', async (request, reply) => {
+    const profile = await authenticate(request);
+    const retry = chatLimiter.take(profile.userId);
+    if (retry) return reply.header('Retry-After', retry).code(429).send({ message: 'Please wait before posting again.' });
+    const text = plainText((request.body as { text?: unknown } | null)?.text, 500);
+    if (!text || !wordListAllows(text)) return reply.code(422).send({ message: 'Use 1–500 characters without prohibited language.' });
+    if (!options.store?.postChat) return reply.code(503).send({ message: 'Chat unavailable' });
+    return reply.code(201).send(await options.store.postChat(profile, text));
   });
   const closeRealtime = attachRealtime(app.server, options.store);
   app.addHook('preClose', closeRealtime);

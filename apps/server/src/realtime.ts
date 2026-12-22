@@ -37,6 +37,7 @@ export function attachRealtime(server: Server, store?: MatchStore) {
           else buffer.push(delivery);
         } else ball(delivery);
       });
+      const unsubscribeSupplementary = store.subscribeSupplementary?.(event => send(event));
       const heartbeat = setInterval(() => {
         if (!alive) { ws.terminate(); return; }
         alive = false; ws.ping(); send({ type: 'heartbeat' });
@@ -44,7 +45,7 @@ export function attachRealtime(server: Server, store?: MatchStore) {
       heartbeat.unref();
       ws.on('pong', () => { alive = true; });
       ws.on('error', () => ws.terminate());
-      ws.on('close', () => { clearInterval(heartbeat); unsubscribe(); buffer = []; });
+      ws.on('close', () => { clearInterval(heartbeat); unsubscribe(); unsubscribeSupplementary?.(); buffer = []; });
       void store.replay!(cursor).then(history => {
         if (ws.readyState !== WebSocket.OPEN) return;
         if (cursor > history.seq || cursor < history.oldest - 1 || history.deliveries.length > 4096) {

@@ -1,9 +1,13 @@
+import type { ChatMessage, SupplementaryEvent } from '@krikbuzz/shared';
 import type { Pool, PoolClient } from 'pg';
 import type { Delivery, MatchSnapshot, MatchState, Replay, DeliveryInput, Profile } from '@krikbuzz/shared';
 import { predictionWindow, runsBucket, type PredictionWindow, type Prediction, type PredictionBucket, type Leaderboard } from '@krikbuzz/shared';
 import { advanceMatch, initialMatch, applyDelivery } from './engine.js';
 
 export interface MatchStore {
+  chat?(): Promise<ChatMessage[]>;
+  postChat?(profile: Profile, text: string): Promise<ChatMessage>;
+  subscribeSupplementary?(listener: (event: SupplementaryEvent) => void): () => void;
   window?(): Promise<PredictionWindow>;
   leaderboard?(): Promise<Leaderboard>;
   predictions?(userId: string): Promise<Prediction[]>;
@@ -17,6 +21,34 @@ export interface MatchStore {
 }
 
 export class PostgresMatchStore implements MatchStore {
+  private supplementary = new Set<(event: SupplementaryEvent) => void>();
+  subscribeSupplementary(listener: (event: SupplementaryEvent) => void) {
+    this.supplementary.add(listener); return () => { this.supplementary.delete(listener); };
+  }
+  publishSupplementary(event: SupplementaryEvent) {
+    for (const listener of this.supplementary) { try { listener(event); } catch { /* Already committed. */ } }
+  }
+  async chat(): Promise<ChatMessage[]> {
+    const result = await this.pool.query(`SELECT id::text, match_id AS "matchId", user_id AS "userId", name, text,
+      created_at AS "createdAt" FROM public.chat_messages WHERE match_id = 'demo' ORDER BY id DESC LIMIT 50`);
+    return result.rows.reverse();
+  }
+  async postChat(profile: Profile, text: string): Promise<ChatMessage> {
+    const client = await this.pool.connect();
+    let message: ChatMessage;
+    try {
+      await client.query('BEGIN');
+      await client.query('SELECT pg_advisory_xact_lock(20261221, 3)');
+      const result = await client.query(`INSERT INTO public.chat_messages (match_id, user_id, name, text)
+        VALUES ('demo', $1, $2, $3) RETURNING id::text, match_id AS "matchId", user_id AS "userId", name, text, created_at AS "createdAt"`, [profile.userId, profile.name, text]);
+      message = result.rows[0];
+      await client.query(`DELETE FROM public.chat_messages WHERE match_id = 'demo' AND id NOT IN
+        (SELECT id FROM public.chat_messages WHERE match_id = 'demo' ORDER BY id DESC LIMIT 500)`);
+      await client.query('COMMIT');
+    } catch (error) { await client.query('ROLLBACK'); throw error; }
+    finally { client.release(); }
+    this.publishSupplementary({ type: 'chat', message }); return message;
+  }
   private listeners = new Set<(delivery: Delivery) => void>();
   private pending: Promise<unknown> = Promise.resolve();
   constructor(private readonly pool: Pool) {}

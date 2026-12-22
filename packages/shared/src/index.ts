@@ -78,6 +78,7 @@ export function formatOvers(legalBalls: number): string {
 
 export * from './engine.js';
 export type StreamEvent =
+  | SupplementaryEvent
   | { type: 'ball'; delivery: Delivery }
   | { type: 'ready'; seq: number }
   | { type: 'resync_required' }
@@ -106,3 +107,6 @@ import { applyDelivery, initialMatch } from './engine.js';
 export interface Profile { userId: string; name: string; role: 'fan' | 'admin' }
 export interface PublicConfig { supabaseUrl: string; supabasePublishableKey: string }
 export * from './predictions.js';
+
+export interface ChatMessage { id: string; matchId: string; userId: string; name: string; text: string; createdAt: string }
+export type SupplementaryEvent = { type: 'chat'; message: ChatMessage };
