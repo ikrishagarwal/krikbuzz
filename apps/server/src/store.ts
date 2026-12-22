@@ -1,3 +1,5 @@
+import { answerQuestion } from './ask.js';
+import type { AskAnswer } from '@krikbuzz/shared';
 import { BackgroundQueue } from './ai.js';
 import { generateTemplates, outcome, renderCommentary, TEMPLATE_VERSION, validTemplate } from './commentary.js';
 import type { Commentary } from '@krikbuzz/shared';
@@ -8,6 +10,7 @@ import { predictionWindow, runsBucket, type PredictionWindow, type Prediction, t
 import { advanceMatch, initialMatch, applyDelivery } from './engine.js';
 
 export interface MatchStore {
+  ask?(question: string): Promise<AskAnswer>;
   commentary?(): Promise<Commentary[]>;
   chat?(): Promise<ChatMessage[]>;
   postChat?(profile: Profile, text: string): Promise<ChatMessage>;
@@ -25,6 +28,13 @@ export interface MatchStore {
 }
 
 export class PostgresMatchStore implements MatchStore {
+  async ask(question: string): Promise<AskAnswer> {
+    const result = await this.pool.query(`SELECT m.state, coalesce((SELECT jsonb_agg(b.delivery ORDER BY b.seq)
+      FROM public.balls b WHERE b.match_id = m.id AND b.loop_id = m.loop_id), '[]'::jsonb) AS balls
+      FROM public.matches m WHERE m.id = 'demo'`);
+    if (!result.rowCount) throw new Error('Demo match is not seeded');
+    return answerQuestion(question, result.rows[0].state, result.rows[0].balls);
+  }
   private background = new BackgroundQueue();
   flushBackground() { return this.background.flush(); }
   async warmTemplates() {

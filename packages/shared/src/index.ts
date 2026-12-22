@@ -111,3 +111,5 @@ export * from './predictions.js';
 export interface ChatMessage { id: string; matchId: string; userId: string; name: string; text: string; createdAt: string }
 export interface Commentary { id: string; matchId: string; loopId: number; seq: number; innings: number; text: string }
 export type SupplementaryEvent = { type: 'chat'; message: ChatMessage } | { type: 'commentary'; commentary: Commentary };
+
+export interface AskAnswer { text: string; status: 'answered' | 'unsupported' | 'clarification'; loopId: number; seq: number; innings: number }

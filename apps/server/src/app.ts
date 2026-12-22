@@ -72,6 +72,17 @@ export function createApp(options: { store?: MatchStore; staticRoot?: string; au
     if (!options.store?.commentary) return reply.code(503).send({ message: 'Commentary unavailable' });
     return options.store.commentary();
   });
+  const askLimiter = new SlidingWindow(10, 60000);
+  app.post('/api/matches/demo/ask', async (request, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    const profile = await authenticate(request);
+    const retry = askLimiter.take(profile.userId);
+    if (retry) return reply.header('Retry-After', retry).code(429).send({ message: 'Please wait before asking again.' });
+    const question = plainText((request.body as { question?: unknown } | null)?.question, 300);
+    if (!question) return reply.code(422).send({ message: 'Enter a question of 1–300 characters.' });
+    if (!options.store?.ask) return reply.code(503).send({ message: 'Ask unavailable' });
+    return options.store.ask(question);
+  });
   const chatLimiter = new SlidingWindow(5, 10000);
   app.get('/api/matches/demo/chat', async (_request, reply) => {
     reply.header('Cache-Control', 'no-store');
