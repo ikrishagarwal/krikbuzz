@@ -13,7 +13,7 @@ export class SlidingWindow {
 export function plainText(value: unknown, max: number): string | null {
   if (typeof value !== 'string') return null;
   const text = value.normalize('NFKC').replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
-  return [...text].length > 0 && [...text].length <= max && !/[\p{Cc}\p{Cf}]/u.test(text) ? text : null;
+  return [...text].length > 0 && [...text].length <= max && !/[\p{Cc}\p{Cf}]/u.test(text.replace(/[\n\t]/g, '')) ? text : null;
 }
 const prohibited = /\b(fuck|shit|bitch|asshole|bastard|cunt|nigger|faggot)\b/iu;
 export function wordListAllows(text: string) { return !prohibited.test(text); }

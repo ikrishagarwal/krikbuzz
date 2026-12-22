@@ -110,6 +110,16 @@ export * from './predictions.js';
 
 export interface ChatMessage { id: string; matchId: string; userId: string; name: string; text: string; createdAt: string }
 export interface Commentary { id: string; matchId: string; loopId: number; seq: number; innings: number; text: string }
-export type SupplementaryEvent = { type: 'chat'; message: ChatMessage } | { type: 'commentary'; commentary: Commentary };
+export type SupplementaryEvent = { type: 'chat'; message: ChatMessage } | { type: 'commentary'; commentary: Commentary } | { type: 'summary'; summary: InningsSummary };
 
 export interface AskAnswer { text: string; status: 'answered' | 'unsupported' | 'clarification'; loopId: number; seq: number; innings: number }
+
+export interface InningsSummary {
+  id: string; matchId: string; loopId: number; innings: number;
+  facts: { runs: number; wickets: number; overs: string; boundaries: number;
+    leadingBatter: { name: string; runs: number }; leadingBowler: { name: string; wickets: number } };
+  text: string; highlights: string[];
+}
+export function mergeResources<T extends { id: string; loopId?: number }>(existing: T[], incoming: T[], loopId?: number): T[] {
+  return [...new Map([...existing, ...incoming].filter(item => loopId === undefined || item.loopId === undefined || item.loopId === loopId).map(item => [item.id, item])).values()];
+}

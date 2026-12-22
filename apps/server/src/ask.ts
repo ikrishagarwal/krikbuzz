@@ -10,7 +10,8 @@ export async function classify(question: string, state: MatchState): Promise<Int
   const q = question.toLowerCase().replace(/[?.!]+$/g, '').trim();
   const innings = /\b(first|1st|innings 1)\b/.test(q) ? 1 : /\b(second|2nd|innings 2)\b/.test(q) ? 2 : state.innings;
   const base = { player: '', overs: 3, innings };
-  if (/^(what(?:'s| is) (?:the )?(?:current )?score|(?:current )?score|how (?:is|are) (?:the match|they) going)$/.test(q)) return { ...base, intent: 'score' };
+  const scoreQuestion = q.replace(/\s+(?:in\s+)?(?:the\s+)?(?:first|second|1st|2nd)\s+innings$/, '').replace(/\s+(?:in\s+)?innings\s+[12]$/, '');
+  if (/^(what(?:'s| is) (?:the )?(?:current )?score|(?:current )?score|how (?:is|are) (?:the match|they) going)$/.test(scoreQuestion)) return { ...base, intent: 'score' };
   if (/\b(last|previous|recent)\b/.test(q) && /\bovers?\b/.test(q) && !/[;{}]/.test(q)) {
     const count = q.match(/\b(\d+|one|two|three)\s+(?:completed\s+)?overs?\b/)?.[1];
     const overs = count ? ({ one: 1, two: 2, three: 3 }[count] ?? Number(count)) : 3;
@@ -29,7 +30,7 @@ export async function classify(question: string, state: MatchState): Promise<Int
       return ['score', 'batter', 'bowler', 'overs', 'unsupported'].includes(r.intent) && ['', ...names].includes(r.player) && [1, 2, 3].includes(r.overs) && [1, 2].includes(r.innings);
     });
   // Ambiguous references cannot be silently resolved by a provider.
-  if (result && (result.intent === 'batter' || result.intent === 'bowler') && matched.length !== 1) return { ...base, intent: result.intent, player: matched.join('|') };
+  if (result && (result.intent === 'batter' || result.intent === 'bowler') && (matched.length !== 1 || result.player !== matched[0])) return { ...base, intent: result.intent, player: matched.join('|') };
   return result ?? { ...base, intent: 'unsupported' };
 }
 export async function answerQuestion(question: string, state: MatchState, balls: Delivery[]): Promise<AskAnswer> {

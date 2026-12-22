@@ -1,0 +1,90 @@
+import { expect, test } from '@playwright/test';
+import { applyDelivery, initialMatch } from '@krikbuzz/shared';
+const dot = { runsBat: 0, extras: 0, extraType: 'none', wicket: null } as const;
+const first = applyDelivery(initialMatch(), dot);
+const second = applyDelivery(first.state, { ...dot, runsBat: 4 });
+const user = { id: '00000000-0000-0000-0000-000000000001', aud: 'authenticated', role: 'authenticated', email: 'fan@example.com', app_metadata: {}, user_metadata: {}, created_at: '2026-01-01T00:00:00Z' };
+const token = `${Buffer.from('{"alg":"HS256"}').toString('base64url')}.${Buffer.from(JSON.stringify({ sub: user.id, exp: 2000000000 })).toString('base64url')}.test`;
+
+test('supplementary events merge, reject stale loops, recover over REST, and never move the ball cursor', async ({ page }, testInfo) => {
+  let send!: (event: unknown) => void;
+  let available = false;
+  let current = { match: first.state, recentDeliveries: [first.delivery], updatedAt: '' };
+  const commentary = { id: 'demo:1', matchId: 'demo', loopId: 1, seq: 1, innings: 1, text: 'A quiet start from the crease.' };
+  const summary = { id: 'demo:1:1', matchId: 'demo', loopId: 1, innings: 1, text: 'Mumbai finished on 120/10.', highlights: ['Aarav led the batting.'] };
+  await page.route('**/api/config', route => route.fulfill({ json: { supabaseUrl: '', supabasePublishableKey: '' } }));
+  await page.route('**/api/matches/demo', route => route.fulfill({ json: current }));
+  await page.route('**/api/matches/demo/prediction-window', route => route.fulfill({ json: { matchId: 'demo', loopId: 1, innings: 1, over: 2, open: true } }));
+  await page.route('**/api/matches/demo/leaderboard', route => route.fulfill({ json: { matchId: 'demo', loopId: 1, entries: [] } }));
+  await page.route('**/api/matches/demo/chat', route => route.fulfill({ json: [{ id: '1', name: 'A fan', text: '<script>alert(1)</script>' }] }));
+  await page.route('**/api/matches/demo/commentary', route => route.fulfill(available ? { json: [commentary] } : { status: 503, json: {} }));
+  await page.route('**/api/matches/demo/summaries', route => route.fulfill({ json: [summary] }));
+  await page.routeWebSocket('**/ws?**', ws => {
+    send = event => ws.send(JSON.stringify(event));
+    send({ type: 'ready', seq: current.match.seq });
+  });
+  await page.goto('/');
+  await expect(page.getByRole('button', { name: 'Retry conversation' })).toBeVisible();
+  available = true;
+  await page.getByRole('button', { name: 'Retry conversation' }).click();
+  const feed = page.getByRole('region', { name: 'Live commentary' });
+  await expect(feed).toContainText(commentary.text);
+  send({ type: 'commentary', commentary }); send({ type: 'commentary', commentary });
+  send({ type: 'commentary', commentary: { ...commentary, id: 'demo:999', loopId: 9, seq: 999, text: 'Stale commentary' } });
+  send({ type: 'summary', summary }); send({ type: 'summary', summary });
+  await expect(feed.locator('li')).toHaveCount(1);
+  await expect(page.getByRole('region', { name: 'Innings summaries' }).locator('article')).toHaveCount(1);
+  await expect(feed).not.toContainText('Stale commentary');
+  await expect(page.getByRole('region', { name: 'Match chat' })).toContainText('<script>alert(1)</script>');
+  await expect(page.getByRole('button', { name: 'Post message', exact: true })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Ask', exact: true })).toBeDisabled();
+  send({ type: 'ball', delivery: second.delivery });
+  await expect(page.getByRole('region', { name: 'Current innings score' })).toContainText('4/0');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await page.screenshot({ path: testInfo.outputPath('conversation.png'), fullPage: true });
+  // REST reconnect to a new loop must clear old resources even if supplementary reads fail.
+  current = { match: initialMatch(2, 2), recentDeliveries: [], updatedAt: '' }; available = false;
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await expect(page.getByRole('button', { name: 'Retry conversation' })).toBeVisible();
+  await expect(feed).not.toContainText(commentary.text);
+  await expect(page.getByRole('region', { name: 'Innings summaries' })).not.toContainText(summary.text);
+});
+
+test('signed-in chat and Ask preserve input on error and show grounded answers', async ({ page }) => {
+  let fail = true;
+  await page.route('**/api/config', route => route.fulfill({ json: { supabaseUrl: 'http://127.0.0.1:54321', supabasePublishableKey: 'sb_publishable_local_test' } }));
+  await page.route('**/auth/v1/**', route => route.fulfill({ json: route.request().url().includes('/token') ? { access_token: token, refresh_token: 'refresh', expires_in: 3600, token_type: 'bearer', user } : user }));
+  await page.route('**/api/me', route => route.fulfill({ json: { userId: user.id, name: 'Test fan', role: 'fan' } }));
+  await page.route('**/api/matches/demo', route => route.fulfill({ json: { match: first.state, recentDeliveries: [first.delivery], updatedAt: '' } }));
+  await page.route('**/api/matches/demo/prediction-window', route => route.fulfill({ json: { matchId: 'demo', loopId: 1, innings: 1, over: 2, open: true } }));
+  await page.route('**/api/matches/demo/leaderboard', route => route.fulfill({ json: { matchId: 'demo', loopId: 1, entries: [] } }));
+  await page.route('**/api/matches/demo/predictions/me', route => route.fulfill({ json: [] }));
+  for (const name of ['commentary', 'summaries']) await page.route(`**/api/matches/demo/${name}`, route => route.fulfill({ json: [] }));
+  await page.route('**/api/matches/demo/chat', route => {
+    if (route.request().method() === 'GET') return route.fulfill({ json: [] });
+    expect(route.request().headers().authorization).toBe(`Bearer ${token}`);
+    return route.fulfill(fail ? { status: 422, json: { message: 'Message rejected.' } } : { status: 201, json: { id: '1' } });
+  });
+  await page.route('**/api/matches/demo/ask', route => {
+    expect(route.request().postDataJSON()).toEqual({ question: 'What is the current score?' });
+    return route.fulfill(fail ? { status: 429, headers: { 'Retry-After': '10' }, json: { message: 'Please wait.' } } : { json: { text: 'Innings 1: 0/0 in 0.1 overs.', loopId: 1, seq: 1, innings: 1, status: 'answered' } });
+  });
+  await page.routeWebSocket('**/ws?**', ws => ws.send(JSON.stringify({ type: 'ready', seq: 1 })));
+  await page.goto('/');
+  await page.getByLabel('Email', { exact: true }).fill('fan@example.com');
+  await page.getByLabel('Password', { exact: true }).fill('Local-password-123');
+  await page.getByRole('button', { name: 'Log in', exact: true }).click();
+  await expect(page.getByLabel('Your message')).toBeEnabled();
+  await page.getByLabel('Your message').fill('A fine opening spell');
+  await page.getByRole('button', { name: 'Post message', exact: true }).click();
+  await expect(page.getByLabel('Your message')).toHaveValue('A fine opening spell');
+  await page.getByRole('button', { name: 'What is the current score?', exact: true }).click();
+  await page.getByRole('button', { name: 'Ask', exact: true }).click();
+  await expect(page.getByRole('region', { name: 'Ask the scorebook' })).toContainText('Try again in 10 seconds');
+  await expect(page.getByLabel('Your question')).toHaveValue('What is the current score?');
+  fail = false;
+  await page.getByRole('button', { name: 'Ask', exact: true }).click();
+  await expect(page.getByRole('region', { name: 'Ask the scorebook' })).toContainText('Loop 1 · Delivery 1');
+  await page.getByRole('button', { name: 'Post message', exact: true }).click();
+  await expect(page.getByLabel('Your message')).toHaveValue('');
+});

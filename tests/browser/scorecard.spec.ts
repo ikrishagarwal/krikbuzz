@@ -10,6 +10,7 @@ function snapshot(result = first): MatchSnapshot {
 }
 
 test.beforeEach(async ({ page }) => {
+  for (const name of ['chat', 'commentary', 'summaries']) await page.route(`**/api/matches/demo/${name}`, route => route.fulfill({ json: [] }));
   await page.route('**/api/config', route => route.fulfill({ json: { supabaseUrl: '', supabasePublishableKey: '' } }));
   await page.route('**/api/matches/demo/prediction-window', route => route.fulfill({ json: { matchId: 'demo', loopId: 1, innings: 1, over: 2, open: true } }));
   await page.route('**/api/matches/demo/leaderboard', route => route.fulfill({ json: { matchId: 'demo', loopId: 1, entries: [] } }));

@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { formatOvers, type Delivery, type InningsScore, type MatchState } from '@krikbuzz/shared';
+import { MatchConversation } from './MatchConversation';
 import { Predictions } from './Predictions';
 import { Admin } from './Admin';
 import { Account } from './Account';
@@ -148,7 +149,8 @@ function Scorecard({ match, deliveries }: { match: MatchState; deliveries: Deliv
 
 export function App() {
   const auth = useAuth();
-  const { snapshot, error, lastSynced, retry, revision } = useMatch();
+  const match = useMatch();
+  const { snapshot, error, lastSynced, retry, revision } = match;
   return <>
     <a className="skip-link" href="#match">Skip to match</a>
     <header className="site-header"><div className="header-inner"><Brand /><span className="demo-label">The demo ground</span></div></header>
@@ -163,6 +165,7 @@ export function App() {
       {snapshot && <Scorecard match={snapshot.match} deliveries={snapshot.recentDeliveries} />}
       <Account auth={auth} />
       {snapshot && <Predictions auth={auth} revision={revision} loopId={snapshot.match.loopId} />}
+      {snapshot && <MatchConversation auth={auth} match={match} />}
       <Admin auth={auth} />
       <footer className="match-footer"><span>A new delivery every 2.5 seconds</span>
         <span>{lastSynced ? `Last received ${lastSynced.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}` : 'Waiting for match data'}</span>

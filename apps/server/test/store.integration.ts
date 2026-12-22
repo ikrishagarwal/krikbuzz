@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { WebSocket } from 'ws';
 import type { StreamEvent } from '@krikbuzz/shared';
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'vitest';
 import { migrate } from '../src/migrations.js';
 import { PostgresMatchStore } from '../src/store.js';
 import { initialMatch } from '../src/engine.js';
@@ -26,6 +26,7 @@ beforeEach(async () => {
   await pool.query('TRUNCATE public.balls, public.matches, public.profiles, auth.users CASCADE');
   await store.seed();
 });
+afterEach(async () => { await store.flushBackground(); });
 afterAll(async () => { await pool.end(); });
 
 describe('database match pipeline', () => {
@@ -325,4 +326,118 @@ describe('predictions and ordered publication', () => {
       expect((await app.inject({ url: '/api/matches/demo/predictions/me', headers })).json()).toHaveLength(1);
     } finally { await app.close(); }
   });
+});
+
+describe('chat, grounded Ask, commentary, and summaries', () => {
+  const user = '00000000-0000-0000-0000-000000000071';
+  const dot = { runsBat: 0, extras: 0, extraType: 'none', wicket: null } as const;
+  test('chat publishes only committed rows, caps history, survives loops, and denies client writes', async () => {
+    await pool.query('INSERT INTO auth.users (id) VALUES ($1)', [user]);
+    const profile = (await store.profile(user))!;
+    const checks: Promise<unknown>[] = [];
+    const stop = store.subscribeSupplementary(event => {
+      if (event.type === 'chat') checks.push(pool.query('SELECT id FROM public.chat_messages WHERE id = $1', [event.message.id]).then(r => expect(r.rowCount).toBe(1)));
+    });
+    try { await store.postChat(profile, 'A match to follow'); await Promise.all(checks); } finally { stop(); }
+    await pool.query(`INSERT INTO public.chat_messages (match_id, user_id, name, text)
+      SELECT 'demo', $1, 'fan', 'message ' || n FROM generate_series(1, 501) n`, [user]);
+    await store.postChat(profile, 'latest');
+    expect((await store.chat())).toHaveLength(50);
+    expect((await store.chat()).at(-1)!.text).toBe('latest');
+    expect(Number((await pool.query('SELECT count(*) FROM public.chat_messages')).rows[0].count)).toBe(500);
+    const state = initialMatch(); state.status = 'completed';
+    await pool.query("UPDATE public.matches SET state = $1 WHERE id = 'demo'", [JSON.stringify(state)]);
+    await store.simulate(dot); await store.flushBackground();
+    expect((await store.chat())).toHaveLength(50);
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN'); await client.query('SET LOCAL ROLE authenticated');
+      await expect(client.query("INSERT INTO public.chat_messages (match_id, user_id, name, text) VALUES ('demo', $1, 'x', 'x')", [user])).rejects.toThrow('permission denied');
+    } finally { await client.query('ROLLBACK'); client.release(); }
+  });
+  test('cached commentary is reused, existing entries survive recovery, and events follow the ball', async () => {
+    const { templates, TEMPLATE_VERSION } = await import('../src/commentary.js');
+    for (const [key, choices] of Object.entries(templates)) await pool.query(`INSERT INTO public.commentary_templates VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`, [TEMPLATE_VERSION, key, choices[1]]);
+    const events: string[] = [];
+    const stopBall = store.subscribe(() => events.push('ball'));
+    const stopExtra = store.subscribeSupplementary(event => events.push(event.type));
+    try {
+      const delivery = (await store.simulate(dot))!; await store.flushBackground();
+      expect(events).toEqual(['ball', 'commentary']);
+      expect((await store.commentary())[0]!.text).toContain('keeps');
+      await pool.query("UPDATE public.balls SET commentary = 'Existing commentary' WHERE seq = $1", [delivery.seq]);
+      await store.recoverEnrichment();
+      expect((await store.commentary())[0]!.text).toBe('Existing commentary');
+      await pool.query('UPDATE public.balls SET commentary = NULL');
+      await new PostgresMatchStore(pool).recoverEnrichment();
+      expect((await store.commentary())).toHaveLength(1);
+    } finally { stopBall(); stopExtra(); }
+  });
+  test('Ask snapshot includes extras and summaries are idempotent, recoverable, and retained for two loops', async () => {
+    await store.simulate({ ...dot, extraType: 'wide', extras: 1 });
+    for (let n = 0; n < 6; n++) await store.simulate({ ...dot, runsBat: 4 });
+    await store.flushBackground();
+    expect(await store.ask('last 1 completed over')).toMatchObject({ loopId: 1, seq: 7, status: 'answered' });
+    expect((await store.ask('last 1 completed over')).text).toContain('25 runs');
+    for (let n = 0; n < 10; n++) await store.simulate({ ...dot, wicket: 'bowled' });
+    await store.flushBackground();
+    expect((await store.summaries())).toHaveLength(1);
+    expect((await store.summaries())[0]!.facts).toMatchObject({ runs: 25, wickets: 10, boundaries: 6, leadingBatter: { name: 'Aarav Shah', runs: 24 } });
+    await store.recoverEnrichment(); expect((await store.summaries())).toHaveLength(1);
+    await pool.query('DELETE FROM public.innings_summaries');
+    await new PostgresMatchStore(pool).recoverEnrichment(); expect((await store.summaries())).toHaveLength(1);
+    for (let n = 0; n < 10; n++) await store.simulate({ ...dot, wicket: 'bowled' });
+    await store.flushBackground(); expect((await store.summaries())).toHaveLength(2);
+    await store.simulate(dot); await store.flushBackground(); expect((await store.summaries())).toHaveLength(0);
+    const next = (await store.snapshot()).match; next.status = 'completed';
+    await pool.query("UPDATE public.matches SET state = $1 WHERE id = 'demo'", [JSON.stringify(next)]);
+    await store.simulate(dot); await store.flushBackground();
+    expect((await pool.query('SELECT * FROM public.innings_summaries')).rows).toHaveLength(0);
+  });
+  test('clients cannot insert summaries and Ask enforces auth, length, and ten-per-minute limit', async () => {
+    await pool.query('INSERT INTO auth.users (id) VALUES ($1)', [user]);
+    const app = createApp({ store, auth: { getUser: async () => user } });
+    try {
+      expect((await app.inject({ method: 'POST', url: '/api/matches/demo/ask', payload: { question: 'score' } })).statusCode).toBe(401);
+      const send = (question: string) => app.inject({ method: 'POST', url: '/api/matches/demo/ask', headers: { authorization: 'Bearer valid' }, payload: { question } });
+      expect((await send('x'.repeat(301))).statusCode).toBe(422);
+      for (let n = 0; n < 9; n++) expect((await send('score')).statusCode).toBe(200);
+      expect((await send('score')).statusCode).toBe(429);
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN'); await client.query('SET LOCAL ROLE anon');
+        await expect(client.query("INSERT INTO public.innings_summaries VALUES ('demo', 1, 1, '{}', 'fake', '[]')")).rejects.toThrow('permission denied');
+      } finally { await client.query('ROLLBACK'); client.release(); }
+    } finally { await app.close(); }
+  });
+});
+
+test('scoring progresses while background provider work hangs and Ask keeps its original snapshot', async () => {
+  const { ai } = await import('../src/ai.js');
+  const { vi } = await import('vitest');
+  await pool.query('DELETE FROM public.commentary_templates');
+  let release!: (value: null) => void;
+  let started!: () => void;
+  const waiting = new Promise<void>(resolve => { started = resolve; });
+  const generate = vi.spyOn(ai, 'generate').mockImplementationOnce(() => { started(); return new Promise<null>(resolve => { release = resolve; }); });
+  store['background'].enqueue(() => store.warmTemplates());
+  try {
+    await waiting;
+    const begin = performance.now();
+    await store.simulate({ runsBat: 4, extras: 0, extraType: 'none', wicket: null });
+    await store.simulate({ runsBat: 0, extras: 1, extraType: 'wide', wicket: null });
+    expect((await store.snapshot()).match.seq).toBe(2);
+    expect(performance.now() - begin).toBeLessThan(500);
+  } finally { release(null); await store.flushBackground(); generate.mockRestore(); }
+  let resolveIntent!: (value: { intent: string; player: string; overs: number; innings: number }) => void;
+  const startedAsk = new Promise<void>(resolve => {
+    vi.spyOn(ai, 'generate').mockImplementationOnce(() => { resolve(); return new Promise<{ intent: string; player: string; overs: number; innings: number }>(done => { resolveIntent = done; }); });
+  });
+  try {
+    const answer = store.ask('Please tell me the scoreboard');
+    await startedAsk;
+    await store.simulate({ runsBat: 6, extras: 0, extraType: 'none', wicket: null });
+    resolveIntent({ intent: 'score', player: '', overs: 3, innings: 1 });
+    expect(await answer).toMatchObject({ loopId: 1, seq: 2, text: 'Innings 1: 5/0 in 0.1 overs, including 1 extras.' });
+  } finally { vi.restoreAllMocks(); await store.flushBackground(); }
 });

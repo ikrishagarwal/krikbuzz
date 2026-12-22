@@ -11,6 +11,11 @@ import type { MatchStore } from './store.js';
 
 export function createApp(options: { store?: MatchStore; staticRoot?: string; auth?: AuthVerifier; config?: PublicConfig } = {}) {
   const app = Fastify({ logger: process.env.NODE_ENV !== 'test' });
+  app.setErrorHandler((error, _request, reply) => {
+    const status = (error as { statusCode?: number }).statusCode ?? 500;
+    if (status >= 500) app.log.error('Request failed; internal details omitted.');
+    return reply.code(status).send({ message: status >= 500 ? 'Service unavailable. Please try again.' : (error as Error).message });
+  });
   const config = options.config ?? publicConfig();
   const auth = options.auth ?? createAuthVerifier(config);
   app.get('/api/config', async () => config);
@@ -71,6 +76,11 @@ export function createApp(options: { store?: MatchStore; staticRoot?: string; au
     reply.header('Cache-Control', 'no-store');
     if (!options.store?.commentary) return reply.code(503).send({ message: 'Commentary unavailable' });
     return options.store.commentary();
+  });
+  app.get('/api/matches/demo/summaries', async (_request, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    if (!options.store?.summaries) return reply.code(503).send({ message: 'Summaries unavailable' });
+    return options.store.summaries();
   });
   const askLimiter = new SlidingWindow(10, 60000);
   app.post('/api/matches/demo/ask', async (request, reply) => {

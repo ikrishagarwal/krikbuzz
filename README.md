@@ -215,3 +215,66 @@ Real local Supabase Auth verification remains outstanding in this workspace beca
 the Docker socket is inaccessible and passwordless sudo is unavailable. The real
 Auth test is included; run it after enabling Docker access. Public deployment is
 also outstanding until hosting account access and public-link verification are available.
+
+## Day 3: chat and grounded AI
+
+Apply migrations **004–006** with `npm run db:migrate` before starting the server.
+Render already runs this runner before startup. Authentication remains the existing
+Supabase login; `/api/config` continues to expose only the two public Auth values.
+
+Public resources under `/api/matches/demo` now include `GET /chat`, `GET /commentary`,
+and `GET /summaries`. `POST /chat` accepts `{ "text": "A fine opening spell" }` and
+`POST /ask` accepts `{ "question": "What is the current score?" }`, both with a
+Supabase Bearer token. Chat takes identity from the authenticated profile. Only approved
+messages are stored or broadcast. Chat is independent of match loops, retains at most
+500 messages, and returns the most recent 50. Messages are Unicode-normalized and
+checked against the server word list before optional provider moderation. Moderation
+has a combined 1.5-second deadline and falls back to the word-list result.
+
+The single backend process uses rolling in-memory limits: five chat posting attempts
+per ten seconds and ten Ask attempts per minute per user, including rejected input.
+Counters reset on restart. Excess requests return 429 with `Retry-After`. This limiter
+is intended for the approved one-process Render deployment.
+
+Optional backend-only variables are `GEMINI_API_KEY`, `GEMINI_MODEL` (default
+`gemini-3.5-flash-lite`), `GROQ_API_KEY`, and `GROQ_MODEL` (default
+`openai/gpt-oss-20b`). Leave both keys empty for fully functional deterministic behavior.
+Before enabling a key, check that account’s actual quota and model access in
+[Google AI Studio](https://aistudio.google.com/) or [Groq Console](https://console.groq.com/).
+Free-tier quotas vary by account; no paid plan or automatic upgrade is required.
+After configuring keys, explicitly check live moderation and template generation;
+mocked adapter tests do not establish live account access.
+
+Generation tries Gemini, then Groq, with one combined six-second deadline, no retries,
+a global limit of two in-flight provider requests, and 429 cooldowns (at least one
+minute, respecting longer `Retry-After`). Busy requests fall back immediately.
+The background queue holds at most 64 waiting jobs. Logs include only provider and
+failure category, never credentials, chat text, or questions. HTTP response bodies
+are capped at 32 KiB and structured output is validated locally.
+
+Providers select from a finite presentation grammar in batches, persisted in
+`commentary_templates` by version and delivery outcome. This deliberately limits
+wording so invented statistics, player names, and unknown placeholders cannot enter
+commentary. Code fills the facts and persists rendered text in `balls.commentary`.
+Work runs after committed delivery publication, outside the scoring transaction and
+queue. Startup recovers missing entries without replacing existing text. No keys means
+the deterministic template is used. Cached templates are reused across loops.
+
+Ask supports the current score, named batter runs, named bowler wickets, and totals
+for the last one to three completed overs. It defaults to the current innings and
+three overs; specify “first innings” or “second innings” to change innings. A final
+shortened over counts when an innings ends. Extras are included in over and team
+totals; run-outs are excluded from bowler wickets. Ambiguous names request clarification.
+Only intent classification may use AI; every statistic and final answer is constructed
+in code from one database snapshot, with its loop and delivery sequence returned.
+Unsupported questions are refused. SQL is never generated.
+
+Innings completion persists a final scorecard alongside its delivery. Idempotent
+summaries store computed facts, text, and highlights under `(match, loop, innings)`.
+Startup also reconstructs older retained innings from persisted deliveries when
+upgrading. Summaries retain the current and previous loops; direct client writes are
+denied. Commentary and summaries are served for the current loop. Supplementary
+WebSocket events carry stable resource identities and never advance the ball cursor.
+The UI refreshes public supplementary resources after WebSocket `ready`, merges by
+identity, and rejects stale-loop commentary and summaries. Chat and Ask preserve typed
+input after failures; all text is rendered through React as plain text.

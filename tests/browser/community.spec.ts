@@ -10,6 +10,7 @@ test('signup confirmation, login, prediction locking, settlement, resource recov
   let selected = false;
   let signal: (() => void) | undefined;
   const next = applyDelivery(initialMatch(), { runsBat: 0, extras: 0, extraType: 'none', wicket: null });
+  for (const name of ['chat', 'commentary', 'summaries']) await page.route(`**/api/matches/demo/${name}`, route => route.fulfill({ json: [] }));
   await page.route('**/api/config', route => route.fulfill({ json: { supabaseUrl: 'http://127.0.0.1:54321', supabasePublishableKey: 'sb_publishable_local_test' } }));
   await page.route('**/auth/v1/**', async route => {
     const path = new URL(route.request().url()).pathname;

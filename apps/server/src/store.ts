@@ -1,3 +1,5 @@
+import { buildSummary } from './summaries.js';
+import type { InningsScore, InningsSummary } from '@krikbuzz/shared';
 import { answerQuestion } from './ask.js';
 import type { AskAnswer } from '@krikbuzz/shared';
 import { BackgroundQueue } from './ai.js';
@@ -10,6 +12,7 @@ import { predictionWindow, runsBucket, type PredictionWindow, type Prediction, t
 import { advanceMatch, initialMatch, applyDelivery } from './engine.js';
 
 export interface MatchStore {
+  summaries?(): Promise<InningsSummary[]>;
   ask?(question: string): Promise<AskAnswer>;
   commentary?(): Promise<Commentary[]>;
   chat?(): Promise<ChatMessage[]>;
@@ -34,6 +37,21 @@ export class PostgresMatchStore implements MatchStore {
       FROM public.matches m WHERE m.id = 'demo'`);
     if (!result.rowCount) throw new Error('Demo match is not seeded');
     return answerQuestion(question, result.rows[0].state, result.rows[0].balls);
+  }
+  async summaries(): Promise<InningsSummary[]> {
+    const result = await this.pool.query(`SELECT 'demo:' || s.loop_id || ':' || s.innings AS id, s.match_id AS "matchId",
+      s.loop_id AS "loopId", s.innings, s.facts, s.text, s.highlights FROM public.innings_summaries s
+      JOIN public.matches m ON m.id = s.match_id WHERE s.match_id = 'demo' AND s.loop_id = m.loop_id ORDER BY s.innings`);
+    return result.rows;
+  }
+  private async enrichSummary(loopId: number, innings: number, score: InningsScore) {
+    const existing = await this.pool.query("SELECT 1 FROM public.innings_summaries WHERE match_id = 'demo' AND loop_id = $1 AND innings = $2", [loopId, innings]);
+    if (existing.rowCount) return;
+    const summary = await buildSummary(loopId, innings, score);
+    const result = await this.pool.query(`INSERT INTO public.innings_summaries (match_id, loop_id, innings, facts, text, highlights)
+      SELECT 'demo', $1, $2, $3, $4, $5 FROM public.matches WHERE id = 'demo' AND loop_id - 1 <= $1
+      ON CONFLICT DO NOTHING RETURNING innings`, [loopId, innings, JSON.stringify(summary.facts), summary.text, JSON.stringify(summary.highlights)]);
+    if (result.rowCount) this.publishSupplementary({ type: 'summary', summary });
   }
   private background = new BackgroundQueue();
   flushBackground() { return this.background.flush(); }
@@ -61,6 +79,20 @@ export class PostgresMatchStore implements MatchStore {
   async recoverEnrichment() {
     const missing = await this.pool.query("SELECT delivery FROM public.balls WHERE match_id = 'demo' AND commentary IS NULL ORDER BY seq");
     for (const row of missing.rows) await this.enrichCommentary(row.delivery);
+    const completed = await this.pool.query("SELECT loop_id, innings, final_scorecard FROM public.balls WHERE match_id = 'demo' AND final_scorecard IS NOT NULL ORDER BY seq");
+    for (const row of completed.rows) await this.enrichSummary(row.loop_id, row.innings, row.final_scorecard);
+    // Upgrade recovery for deliveries written before final_scorecard existed.
+    const history = await this.pool.query("SELECT loop_id, delivery FROM public.balls WHERE match_id = 'demo' ORDER BY seq");
+    let replay: MatchState | undefined;
+    for (const row of history.rows) {
+      const ball = row.delivery as Delivery;
+      if (!replay || replay.loopId !== ball.loopId) replay = initialMatch(ball.seq - 1, ball.loopId);
+      const next = applyDelivery(replay, ball); replay = next.state;
+      if (replay.innings !== ball.innings || replay.status === 'completed') await this.enrichSummary(ball.loopId, ball.innings, replay.scorecards[ball.innings - 1]!);
+    }
+    const snapshot = await this.snapshot();
+    if (snapshot.match.innings === 2) await this.enrichSummary(snapshot.match.loopId, 1, snapshot.match.scorecards[0]);
+    if (snapshot.match.status === 'completed') await this.enrichSummary(snapshot.match.loopId, 2, snapshot.match.scorecards[1]);
   }
   startEnrichment() {
     this.background.enqueue(() => this.recoverEnrichment());
@@ -75,7 +107,7 @@ export class PostgresMatchStore implements MatchStore {
   }
   async chat(): Promise<ChatMessage[]> {
     const result = await this.pool.query(`SELECT id::text, match_id AS "matchId", user_id AS "userId", name, text,
-      created_at AS "createdAt" FROM public.chat_messages WHERE match_id = 'demo' ORDER BY id DESC LIMIT 50`);
+      created_at AS "createdAt" FROM public.chat_messages c WHERE match_id = 'demo' ORDER BY c.id DESC LIMIT 50`);
     return result.rows.reverse();
   }
   async postChat(profile: Profile, text: string): Promise<ChatMessage> {
@@ -88,7 +120,7 @@ export class PostgresMatchStore implements MatchStore {
         VALUES ('demo', $1, $2, $3) RETURNING id::text, match_id AS "matchId", user_id AS "userId", name, text, created_at AS "createdAt"`, [profile.userId, profile.name, text]);
       message = result.rows[0];
       await client.query(`DELETE FROM public.chat_messages WHERE match_id = 'demo' AND id NOT IN
-        (SELECT id FROM public.chat_messages WHERE match_id = 'demo' ORDER BY id DESC LIMIT 500)`);
+        (SELECT id FROM public.chat_messages c WHERE match_id = 'demo' ORDER BY c.id DESC LIMIT 500)`);
       await client.query('COMMIT');
     } catch (error) { await client.query('ROLLBACK'); throw error; }
     finally { client.release(); }
@@ -184,12 +216,15 @@ export class PostgresMatchStore implements MatchStore {
       catch { throw Object.assign(new Error('Unsupported delivery input'), { statusCode: 422 }); }
       const { state, delivery } = next;
       await this.saveDelivery(client, delivery);
+      const inningsEnded = state.innings !== delivery.innings || state.status === 'completed';
+      if (inningsEnded) await client.query("UPDATE public.balls SET final_scorecard = $1 WHERE match_id = 'demo' AND seq = $2", [JSON.stringify(state.scorecards[delivery.innings - 1]), delivery.seq]);
       await this.settlePredictions(client, state, delivery);
       await client.query(`UPDATE public.matches SET state = $1, seq = $2, loop_id = $3, status = $4,
         next_ball_at = clock_timestamp() + interval '2.5 seconds', updated_at = clock_timestamp()
         WHERE id = 'demo'`, [JSON.stringify(state), state.seq, state.loopId, state.status]);
       // Keep current and previous loop. The global sequence remains in matches.
       if (state.deliveryIndex === 1 && state.loopId > 2) {
+        await client.query("DELETE FROM public.innings_summaries WHERE match_id = 'demo' AND loop_id < $1", [state.loopId - 1]);
         await client.query("DELETE FROM public.predictions WHERE match_id = 'demo' AND loop_id < $1", [state.loopId - 1]);
         await client.query("DELETE FROM public.balls WHERE match_id = 'demo' AND loop_id < $1", [state.loopId - 1]);
       }
@@ -197,7 +232,10 @@ export class PostgresMatchStore implements MatchStore {
       for (const listener of this.listeners) {
         try { listener(delivery); } catch { /* A subscriber cannot roll back a committed ball. */ }
       }
-      this.background.enqueue(() => this.enrichCommentary(delivery));
+      this.background.enqueue(async () => {
+        await this.enrichCommentary(delivery);
+        if (inningsEnded) await this.enrichSummary(delivery.loopId, delivery.innings, state.scorecards[delivery.innings - 1]!);
+      });
       return delivery;
     } catch (error) {
       await client.query('ROLLBACK');
