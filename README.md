@@ -7,7 +7,7 @@ A deterministic cricket demo. React, Vite, TypeScript, Fastify, and Supabase Pos
 Use Node.js 24 (`nvm use`) and install dependencies with `npm ci`.
 
 1. Copy `.env.example` to `.env`.
-2. Follow **Day 2 local authentication** below to start full local Supabase and configure its public key.
+2. Follow **Local Supabase authentication** below to start full local Supabase and configure its public key.
 3. Run `npm run db:migrate`, then `npm run dev`.
 
 The frontend runs at http://localhost:5173 and proxies `/api` and `/ws` to port 3000.
@@ -34,7 +34,8 @@ npm run typecheck
 npm test
 npm run build
 npx playwright install chromium
-npm run test:browser
+npm run test:browser # desktop/mobile journeys, responsive checks, axe scans
+git diff --check
 ```
 
 Integration tests require a **disposable database named `krikbuzz_test`** and clear
@@ -54,13 +55,29 @@ outages, retry, login/logout, prediction locking, settlement, and mobile layout.
 
 ```mermaid
 flowchart LR
-  Timer[Simulator tick] --> Lock[Transaction lock and persisted deadline]
-  Lock --> Engine[Deterministic score reducer]
-  Engine --> DB[(Ball and match state committed together)]
-  DB --> WS[Ordered post-commit WebSocket publication]
-  DB --> API[Snapshot and resource APIs]
-  WS --> UI[React scorecard]
-  API --> UI
+  User[Browser] --> Auth[Supabase Auth: signup and refreshed sessions]
+  Auth --> Token[Bearer token validated with getUser]
+  Token --> Role[Database profile role and request limits]
+  Timer[Simulator / authorized admin] --> Lock[Match row lock and persisted deadline]
+  Role --> Predict[Submit prediction]
+  Predict --> Lock
+  Lock --> Engine[Deterministic score reducer and prediction settlement]
+  Engine --> DB[(Atomic match / delivery / awards / final scorecard)]
+  DB --> Events[Ordered post-commit publication]
+  Events --> WS[WebSocket ball and resource events]
+  Events --> Queue[Bounded background AI queue]
+  Queue --> AI[Gemini then Groq then deterministic fallback]
+  AI --> Cache[(Versioned templates / persisted commentary and summaries)]
+  Role --> Chat[Moderation and persisted approved chat]
+  Chat --> WS
+  Role --> Ask[Intent classification and one consistent database snapshot]
+  Ask --> Facts[Code-computed grounded answer]
+  DB --> REST[REST snapshot / cursor recovery / resources]
+  Cache --> REST
+  Cache --> WS
+  REST --> User
+  WS --> User
+  Facts --> User
 ```
 
 The database gates deliveries at 2.5-second intervals across producers. Missed
@@ -105,15 +122,16 @@ resources, including after `ready`.
 
 ## Deployment
 
-1. Create a Supabase project in Singapore and copy its Session pooler connection URI.
-2. Push this repository to your Git host and create a Render Blueprint using `render.yaml`.
-3. Supply `DATABASE_URL`, `SUPABASE_URL`, and `SUPABASE_PUBLISHABLE_KEY`. Keep
-   database credentials server-side and use `DATABASE_SSL=require`. Configure hosted
-   Auth redirect URLs and email confirmation settings for the public domain.
-4. Render installs/builds, applies pending migrations, and starts Fastify. Migrations
-   are serialized and recorded so restarts do not rerun them.
-5. Check `/api/health`, `/api/ready`, and two snapshots at least three seconds apart.
-   Confirm the second snapshot's sequence advances and the scorecard loads at `/`.
+Use the existing Render service. Inspect its repository, linked branch, automatic
+deploy setting, current healthy deployment ID/commit, build/start commands, and
+public URL before any release action. Follow the [release and rollback runbook](docs/release.md).
+
+Confirm the backend database and public Auth configuration use the same Supabase
+project. Complete local checks and record the exact release commit first. The
+approved plan requires explicit deployment approval; pushing to an auto-deploy
+branch counts as deployment. After approval, use the existing commands in
+`render.yaml`: `npm ci --include=dev && npm run build`, then
+`npm run db:migrate && npm start`. No new migration is required for Day 4.
 
 The backend serves `apps/web/dist` on the same domain as `/api`. Render selects
 the port through `PORT`. For a local production preview, run `npm run build`, then
@@ -125,15 +143,17 @@ Free services cannot scale to multiple instances. See [Render free limits](https
 and [scaling](https://render.com/docs/scaling). Use Supabase's [connection guide](https://supabase.com/docs/guides/database/connecting-to-postgres)
 for current pooler settings.
 
-Never commit credentials or put them in frontend environment variables. There are
-no LLM, chat, or Redis dependencies. These remain outside Day 2.
+Never commit credentials or put them in frontend environment variables. Chat,
+predictions, commentary, grounded Ask, and persisted innings summaries are included. AI keys are optional; deterministic fallback is the submission baseline.
+Redis is deferred.
 
 Live deployment is not verified until the account setup and public-link checks
 above have completed.
 
-The planning documents in `docs/` are intentionally ignored.
+The two original planning documents in `docs/` remain intentionally ignored;
+submission documentation and verification records are tracked.
 
-## Day 2 local authentication
+## Local Supabase authentication
 
 Use full local Supabase for manual testing ([Supabase local development](https://supabase.com/docs/guides/local-development)).
 The npm-installed CLI requires Docker access. Stop the old Postgres service first:
@@ -176,7 +196,7 @@ deliveries reset the persisted automatic deadline.
 
 For a real Auth check, load the local `.env` variables into the shell and run
 `npm run test:auth`. It creates and removes a temporary local account and appends
-one demo delivery. Mocked failure tests run in `npm test`; they do not replace this
+one demo delivery, an authenticated chat post, and a grounded Ask request. Mocked failure tests run in `npm test`; they do not replace this
 real Auth check. Public deployment still requires account access and live checks.
 
 ## Predictions and leaderboard
@@ -202,21 +222,58 @@ Unstarted future overs are voided. Awards and top-ten rankings are isolated by
 loop; current and previous loops are retained with delivery history. Ties use
 case-sensitive display-name ordering (`COLLATE "C"`), then user UUID.
 
-## Verification status
+## Release verification
 
-Day 2 unit/protocol tests include concurrent replay, duplicate/gap/mismatch handling,
-missing/expired/ahead cursors, heartbeat cleanup, bounded replay, slow clients, and
-50 local WebSocket clients receiving each tested ball within one second.
-PostgreSQL integration tests cover authorization policies, transaction rollback,
-restart replay, prediction races, first-ball extras, bucket boundaries, shortened
-and abandoned overs, stable awards, tie ordering, and loop retention.
+See [Day 4 verification](docs/day4-verification.md) for commands, measured latency,
+coverage, exact tested commit, and checks that remain blocked. The public release
+must pass its own checks; passing local or intercepted tests does not verify Render.
+Use the [five-minute demo script](docs/demo-script.md) and
+[release/rollback runbook](docs/release.md) for submission.
 
-Real local Supabase Auth verification remains outstanding in this workspace because
-the Docker socket is inaccessible and passwordless sudo is unavailable. The real
-Auth test is included; run it after enabling Docker access. Public deployment is
-also outstanding until hosting account access and public-link verification are available.
+The normal CI browser suite uses mocked REST, Auth, and WebSocket traffic. It includes
+independent resource failures, successful chat merging without a score reconnect,
+score recovery, prediction locking/settlement, Ask, summaries, keyboard focus, four
+viewport widths, reduced motion, zoom/reflow approximation, and axe scans. Axe scans
+cover common automated failures, not full accessibility. A manual screen-reader and
+actual browser zoom smoke check must be recorded separately.
 
-## Day 3: chat and grounded AI
+The database-backed realtime test connects 50 clients, publishes 30 deliveries, and
+reconnects ten clients after five missed deliveries using their last cursors. It checks
+all sequences for gaps/duplicates and records median/p95/max post-commit-publication
+to active-client receipt in `test-results/realtime-local.json`. Replayed deliveries
+are checked for recovery and excluded from latency samples.
+
+Opt-in checks are separate from CI:
+
+```sh
+# Real LOCAL Supabase only; disposable temporary account, one admin delivery,
+# authenticated chat and grounded Ask. Load local environment variables first.
+npm run test:auth
+
+# Independent provider template/moderation checks; loads server-only .env keys.
+# Optional: LIVE_AI_PROVIDER=gemini or LIVE_AI_PROVIDER=groq.
+npm run test:providers
+
+# Running production build: static assets, readiness, resources, protected writes,
+# advancing snapshots, ordered WebSocket delivery and reconnect. Read-only.
+SMOKE_BASE_URL=http://127.0.0.1:3000 npm run test:smoke
+
+# Public URL supplied by the release operator; no request interception.
+# Supply LIVE_TEST_EMAIL / LIVE_TEST_PASSWORD securely in the shell or CI secrets.
+# Uses the dedicated test account to post chat and submit one prediction per project.
+LIVE_BASE_URL=https://YOUR_EXISTING_SERVICE.onrender.com npm run test:live
+
+# Read-only 50-client + observer continuity and reconnect check, ~75–150 seconds.
+LIVE_BASE_URL=https://YOUR_EXISTING_SERVICE.onrender.com npm run test:hosted-realtime
+```
+
+The live browser suite runs desktop and mobile sequentially and may take up to twelve
+minutes each while waiting for natural prediction settlement and an innings summary.
+Use a dedicated fan account; do not save credentials or Auth traces as artifacts.
+Hosted realtime reports observer-and-client arrival spread, not database commit
+latency. The observer is a 51st socket. Neither hosted check is run without opt-in.
+
+## Chat and grounded AI
 
 Apply migrations **004–006** with `npm run db:migrate` before starting the server.
 Render already runs this runner before startup. Authentication remains the existing
@@ -278,3 +335,15 @@ WebSocket events carry stable resource identities and never advance the ball cur
 The UI refreshes public supplementary resources after WebSocket `ready`, merges by
 identity, and rejects stale-loop commentary and summaries. Chat and Ask preserve typed
 input after failures; all text is rendered through React as plain text.
+
+## Deployment limits and deferred work
+
+Deploy one backend instance: publication queues, connection fan-out, provider
+concurrency/cooldowns, and per-user limiters are in memory. Counter state resets on
+restart; a process restart recovers persisted match/resources through REST and replay.
+Multiple backend replicas require shared events and limits before they are supported.
+Free Render services can sleep and cold-start: keep the last score visible and allow
+the reconnect backoff to recover. Database storage and summaries remain persisted.
+Provider availability never gates scoring; empty keys use deterministic output.
+
+Offline scorecards, voice Ask, push notifications, and Redis remain deferred.
