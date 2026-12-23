@@ -1,4 +1,4 @@
-import { readFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { WebSocket } from 'ws';
@@ -271,32 +271,53 @@ describe('predictions and ordered publication', () => {
     } finally { client.release(); }
     expect((await store.predictions(user))[0]).toMatchObject({ status: 'settled', points: 1 });
   });
-  test('50 WebSocket clients receive each database-committed ball within one second', async () => {
+  test('50 clients receive 30 committed deliveries in order and ten recover from their cursors', async () => {
+    const published = new Map<number, number>();
+    const samples: number[] = [];
+    const stop = store.subscribe(ball => published.set(ball.seq, performance.now()));
     const app = createApp({ store });
     await app.listen({ host: '127.0.0.1', port: 0 });
     const address = app.server.address() as { port: number };
     const clients: WebSocket[] = [];
+    const seen = Array.from({ length: 50 }, () => [] as number[]);
+    const connect = (i: number, since: number) => new Promise<void>((resolve, reject) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${address.port}/ws?matchId=demo&since=${since}`);
+      clients[i] = ws; ws.on('error', reject);
+      let replaying = true;
+      ws.on('message', data => {
+        const event = JSON.parse(String(data)) as StreamEvent;
+        if (event.type === 'ready') { replaying = false; resolve(); }
+        if (event.type === 'resync_required') reject(new Error('Unexpected cursor loss'));
+        if (event.type === 'ball') {
+          seen[i]!.push(event.delivery.seq);
+          if (!replaying) samples.push(performance.now() - published.get(event.delivery.seq)!);
+        }
+      });
+    });
     try {
-      await Promise.all(Array.from({ length: 50 }, () => new Promise<void>((resolve, reject) => {
-        const ws = new WebSocket(`ws://127.0.0.1:${address.port}/ws?matchId=demo&since=0`);
-        clients.push(ws); ws.on('error', reject);
-        ws.on('message', data => { if ((JSON.parse(String(data)) as StreamEvent).type === 'ready') resolve(); });
-      })));
-      for (let seq = 1; seq <= 3; seq++) {
-        const started = performance.now();
-        const received = clients.map(ws => new Promise<void>(resolve => {
-          const onMessage = (data: unknown) => {
-            const event = JSON.parse(String(data)) as StreamEvent;
-            if (event.type === 'ball' && event.delivery.seq === seq) { ws.off('message', onMessage); resolve(); }
-          };
-          ws.on('message', onMessage);
-        }));
+      await Promise.all(seen.map((_, i) => connect(i, 0)));
+      for (let seq = 1; seq <= 30; seq++) {
+        if (seq === 11) await Promise.all(clients.slice(0, 10).map(ws => new Promise<void>(resolve => { ws.once('close', () => resolve()); ws.close(); })));
         expect((await store.simulate(dot))!.seq).toBe(seq);
-        await Promise.all(received);
-        expect(performance.now() - started).toBeLessThan(1000);
+        await expect.poll(() => seen.slice(seq >= 11 && seq <= 15 ? 10 : 0).every(events => events.at(-1) === seq)).toBe(true);
+        if (seq === 15) await Promise.all(seen.slice(0, 10).map((events, i) => connect(i, events.at(-1)!)));
       }
-    } finally { for (const ws of clients) ws.terminate(); await app.close(); }
-  });
+      const expected = Array.from({ length: 30 }, (_, i) => i + 1);
+      for (const events of seen) expect(events).toEqual(expected);
+      samples.sort((a, b) => a - b);
+      expect(samples).toHaveLength(1450);
+      expect(samples.every(value => Number.isFinite(value) && value >= 0 && value < 1000)).toBe(true);
+      const metrics = {
+        clients: 50, deliveries: 30, recoveredClients: 10, recoveredDeliveries: 50,
+        samples: samples.length, median: samples[Math.floor(samples.length / 2)],
+        p95: samples[Math.ceil(samples.length * 0.95) - 1], max: samples.at(-1),
+        timing: 'store post-commit publication observer to active-client receipt; replay excluded',
+      };
+      await mkdir('test-results', { recursive: true });
+      await writeFile('test-results/realtime-local.json', JSON.stringify(metrics, null, 2) + '\n');
+      console.info('LOCAL_POST_COMMIT_PUBLICATION_LATENCY_MS', JSON.stringify(metrics));
+    } finally { stop(); for (const ws of clients) ws.terminate(); await app.close(); }
+  }, 30000);
   test('publishes after commit, manual delivery resets deadline, and replay survives restart', async () => {
     const seen: number[] = [];
     const checks: Promise<unknown>[] = [];

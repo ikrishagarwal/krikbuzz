@@ -21,9 +21,14 @@
     "db:migrate": "npm run db:migrate -w @krikbuzz/server",
     "test:auth": "vitest run --config vitest.auth.config.ts",
     "supabase:start": "supabase start",
-    "supabase:stop": "supabase stop"
+    "supabase:stop": "supabase stop",
+    "test:live": "playwright test --config playwright.live.config.ts",
+    "test:hosted-realtime": "tsx scripts/hosted-realtime.ts",
+    "test:providers": "tsx --env-file-if-exists=.env scripts/check-providers.ts",
+    "test:smoke": "tsx scripts/production-smoke.ts"
   },
   "devDependencies": {
+    "@axe-core/playwright": "^4.14.1",
     "@playwright/test": "1.66.1",
     "@types/node": "^24.0.0",
     "@types/pg": "^8.0.0",
