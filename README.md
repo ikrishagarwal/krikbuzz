@@ -124,7 +124,8 @@ resources, including after `ready`.
 
 Use the existing Render service. Inspect its repository, linked branch, automatic
 deploy setting, current healthy deployment ID/commit, build/start commands, and
-public URL before any release action. Follow the [release and rollback runbook](docs/release.md).
+public URL before any release action. Local release notes are kept in the ignored
+`docs/` directory.
 
 Confirm the backend database and public Auth configuration use the same Supabase
 project. Complete local checks and record the exact release commit first. The
@@ -150,8 +151,8 @@ Redis is deferred.
 Live deployment is not verified until the account setup and public-link checks
 above have completed.
 
-The two original planning documents in `docs/` remain intentionally ignored;
-submission documentation and verification records are tracked.
+The entire `docs/` directory is ignored and kept locally. Planning documents,
+submission notes, and verification records are not published in this repository.
 
 ## Local Supabase authentication
 
@@ -224,11 +225,10 @@ case-sensitive display-name ordering (`COLLATE "C"`), then user UUID.
 
 ## Release verification
 
-See [Day 4 verification](docs/day4-verification.md) for commands, measured latency,
-coverage, exact tested commit, and checks that remain blocked. The public release
+The commands and coverage below describe release verification. The public release
 must pass its own checks; passing local or intercepted tests does not verify Render.
-Use the [five-minute demo script](docs/demo-script.md) and
-[release/rollback runbook](docs/release.md) for submission.
+Detailed verification records, the demo script, and the release/rollback runbook
+are local-only notes under the ignored `docs/` directory.
 
 The normal CI browser suite uses mocked REST, Auth, and WebSocket traffic. It includes
 independent resource failures, successful chat merging without a score reconnect,
