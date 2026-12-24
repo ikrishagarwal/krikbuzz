@@ -170,6 +170,7 @@ describe('predictions and ordered publication', () => {
   beforeEach(async () => {
     await pool.query(`INSERT INTO auth.users (id, raw_user_meta_data) VALUES
       ($1, '{"name":"Zed"}'), ($2, '{"name":"Amy"}')`, [user, other]);
+    const started = initialMatch(); started.scorecards[0].legalBalls = 1; await setState(started);
   });
   test('duplicate submissions are serialized and direct client writes are prohibited', async () => {
     const results = await Promise.allSettled([store.predict(user, choice), store.predict(user, choice)]);
@@ -209,10 +210,10 @@ describe('predictions and ordered publication', () => {
       const runsBat = Math.min(6, remaining); remaining -= runsBat;
       await store.simulate({ ...dot, runsBat });
     }
-    expect((await store.predictions(user))[0]).toMatchObject({ status: 'settled', points: 1 });
+    expect((await store.predictions(user))[0]).toMatchObject({ status: 'settled', points: 10 });
     await store.simulate(dot);
-    expect((await store.predictions(user))[0]).toMatchObject({ status: 'settled', points: 1 });
-    expect((await store.leaderboard()).entries[0]).toMatchObject({ name: 'Zed', points: 1 });
+    expect((await store.predictions(user))[0]).toMatchObject({ status: 'settled', points: 10 });
+    expect((await store.leaderboard()).entries[0]).toMatchObject({ name: 'Zed', points: 10 });
   });
   test('settles a partial final over and voids the unstarted next over', async () => {
     await store.predict(user, choice);
@@ -221,7 +222,7 @@ describe('predictions and ordered publication', () => {
     await store.simulate({ ...dot, extras: 1, extraType: 'wide' });
     await store.predict(other, { ...choice, over: 3 });
     await store.simulate({ ...dot, wicket: 'caught' });
-    expect((await store.predictions(user))[0]).toMatchObject({ status: 'settled', points: 1 });
+    expect((await store.predictions(user))[0]).toMatchObject({ status: 'settled', points: 10 });
     expect((await store.predictions(other))[0]).toMatchObject({ status: 'void', points: 0 });
   });
   test('settles a chase ending on an illegal delivery', async () => {
@@ -229,8 +230,8 @@ describe('predictions and ordered publication', () => {
     await setState(state);
     await store.predict(user, { ...choice, innings: 2 });
     await store.simulate({ ...dot, extras: 1, extraType: 'wide' });
-    expect((await store.predictions(user))[0]).toMatchObject({ status: 'settled', points: 1 });
-    expect((await store.window()).open).toBe(false);
+    expect((await store.predictions(user))[0]).toMatchObject({ status: 'settled', points: 10 });
+    expect(await store.window()).toMatchObject({ open: true, loopId: 2, innings: 1, over: 1 });
   });
   test('loop scores are isolated and only current/previous predictions are retained', async () => {
     await store.predict(user, choice);
@@ -261,7 +262,7 @@ describe('predictions and ordered publication', () => {
     await store.predict(user, choice);
     const state = initialMatch(); state.scorecards[0].legalBalls = 11; await setState(state);
     const delivery = (await store.simulate(dot))!;
-    expect((await store.predictions(user))[0]).toMatchObject({ status: 'settled', points: 1 });
+    expect((await store.predictions(user))[0]).toMatchObject({ status: 'settled', points: 10 });
     await pool.query('UPDATE public.balls SET runs_bat = 6, extras = 6');
     const client = await pool.connect();
     try {
@@ -269,7 +270,7 @@ describe('predictions and ordered publication', () => {
       await store['settlePredictions'](client, (await store.snapshot()).match, delivery);
       await client.query('COMMIT');
     } finally { client.release(); }
-    expect((await store.predictions(user))[0]).toMatchObject({ status: 'settled', points: 1 });
+    expect((await store.predictions(user))[0]).toMatchObject({ status: 'settled', points: 10 });
   });
   test('50 clients receive 30 committed deliveries in order and ten recover from their cursors', async () => {
     const published = new Map<number, number>();
@@ -461,4 +462,49 @@ test('scoring progresses while background provider work hangs and Ask keeps its 
     resolveIntent({ intent: 'score', player: '', overs: 3, innings: 1 });
     expect(await answer).toMatchObject({ loopId: 1, seq: 2, text: 'Innings 1: 5/0 in 0.1 overs, including 1 extras.' });
   } finally { vi.restoreAllMocks(); await store.flushBackground(); }
+});
+
+test('forward migration recalculates all nine settled buckets and preserves pending/void predictions', async () => {
+  const user = '00000000-0000-0000-0000-000000000091';
+  await pool.query('INSERT INTO auth.users(id) VALUES($1)',[user]);
+  const dot = { runsBat:0,extras:0,extraType:'none',wicket:null } as const;
+  for (const runs of [4,8,12]) {
+    let remaining = runs;
+    for (let i=0;i<6;i++) { const runsBat = Math.min(6,remaining); remaining-=runsBat; await store.simulate({...dot,runsBat}); }
+  }
+  await store.flushBackground();
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query('ALTER TABLE public.predictions DROP CONSTRAINT predictions_points_check');
+    await client.query('ALTER TABLE public.predictions ADD CONSTRAINT predictions_points_check CHECK (points IN (0,1))');
+    const buckets = ['0-5','6-10','11+'];
+    for (let i=0;i<3;i++) {
+      const id = `00000000-0000-0000-0000-${String(92+i).padStart(12,'0')}`;
+      await client.query('INSERT INTO auth.users(id) VALUES($1)',[id]);
+      for (let over=1;over<=3;over++) await client.query(`INSERT INTO public.predictions(user_id,match_id,loop_id,innings,"over",bucket,status,points) VALUES($1,'demo',1,1,$2,$3,'settled',1)`,[id,over,buckets[i]]);
+    }
+    await client.query(`INSERT INTO public.predictions(user_id,match_id,loop_id,innings,"over",bucket,status,points)
+      VALUES($1,'demo',1,1,4,'0-5','pending',0),($1,'demo',1,1,5,'0-5','void',0)`,[user]);
+    await client.query(await readFile(`${migrations}/007_scoring_history.sql`,'utf8'));
+    const rows = await client.query('SELECT points FROM public.predictions WHERE status=\'settled\' ORDER BY user_id,"over"');
+    expect(rows.rows.map(r=>r.points)).toEqual([10,3,0,3,10,3,0,3,10]);
+    expect((await client.query('SELECT status,points FROM public.predictions WHERE user_id=$1 ORDER BY "over"',[user])).rows).toEqual([{status:'pending',points:0},{status:'void',points:0}]);
+  } finally { await client.query('ROLLBACK'); client.release(); }
+});
+
+test('first-over predictions survive the completed-to-next-loop boundary and lock on its first delivery', async () => {
+  const user='00000000-0000-0000-0000-000000000097';
+  await pool.query('INSERT INTO auth.users(id) VALUES($1)',[user]);
+  const completed=initialMatch(); completed.status='completed';
+  await pool.query("UPDATE public.matches SET state=$1,status='completed' WHERE id='demo'",[JSON.stringify(completed)]);
+  expect(await store.window()).toMatchObject({loopId:2,innings:1,over:1,open:true});
+  expect(await store.predict(user,{innings:1,over:1,bucket:'0-5'})).toMatchObject({loopId:2,over:1,status:'pending'});
+  expect(await store.predictions(user)).toHaveLength(1);
+  const wide={runsBat:0,extras:1,extraType:'wide',wicket:null} as const;
+  await store.simulate(wide);
+  await expect(store.predict(user,{innings:1,over:1,bucket:'0-5'})).rejects.toMatchObject({statusCode:409});
+  expect(await store.window()).toMatchObject({loopId:2,over:2});
+  for(let i=0;i<6;i++)await store.simulate({runsBat:0,extras:0,extraType:'none',wicket:null});
+  expect((await store.predictions(user))[0]).toMatchObject({loopId:2,over:1,status:'settled',points:10});
 });

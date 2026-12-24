@@ -66,10 +66,10 @@ export function createApp(options: { store?: MatchStore; staticRoot?: string; au
   });
   app.post('/api/matches/demo/predictions', async (request, reply) => {
     const profile = await authenticate(request);
-    const input = request.body as { loopId: number; innings: number; over: number; bucket: PredictionBucket } | null;
+    const input = request.body as { loopId?: number; innings: number; over: number; bucket: PredictionBucket } | null;
     if (!input || typeof input !== 'object' || Array.isArray(input) ||
-        Object.keys(input).sort().join(',') !== 'bucket,innings,loopId,over' ||
-        !Number.isSafeInteger(input.loopId) || input.loopId < 1 || ![1, 2].includes(input.innings) ||
+        !['bucket,innings,over', 'bucket,innings,loopId,over'].includes(Object.keys(input).sort().join(',')) ||
+        (input.loopId !== undefined && (!Number.isSafeInteger(input.loopId) || input.loopId < 1)) || ![1, 2].includes(input.innings) ||
         !Number.isInteger(input.over) || input.over < 1 || input.over > 20 || !PREDICTION_BUCKETS.includes(input.bucket)) {
       return reply.code(422).send({ message: 'Invalid prediction input' });
     }

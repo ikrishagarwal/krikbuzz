@@ -14,12 +14,17 @@ export interface Leaderboard {
 export function runsBucket(runs: number): PredictionBucket {
   return runs <= 5 ? '0-5' : runs <= 10 ? '6-10' : '11+';
 }
-// Before the first ball we offer over 2. At an over boundary its existing
-// prediction window stays open until the first delivery, including an extra.
 export function predictionWindow(state: MatchState, currentOverStarted: boolean): PredictionWindow {
+  // The completed score remains visible while fans can predict the next loop's first over.
+  if (state.status === 'completed') return { matchId: state.matchId, loopId: state.loopId + 1, innings: 1, over: 1, open: true };
   const balls = state.scorecards[state.innings - 1]!.legalBalls;
-  const boundary = balls > 0 && balls % 6 === 0 && !currentOverStarted;
+  const boundary = balls % 6 === 0 && !currentOverStarted;
   const over = Math.floor(balls / 6) + (boundary ? 1 : 2);
   const open = state.status === 'live' && over <= state.maxOvers;
   return { matchId: state.matchId, loopId: state.loopId, innings: state.innings, over: open ? over : null, open };
+}
+
+export function predictionPoints(predicted: PredictionBucket, actual: PredictionBucket): number {
+  const distance = Math.abs(PREDICTION_BUCKETS.indexOf(predicted) - PREDICTION_BUCKETS.indexOf(actual));
+  return distance === 0 ? 10 : distance === 1 ? 3 : 0;
 }

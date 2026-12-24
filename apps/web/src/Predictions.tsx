@@ -53,17 +53,17 @@ export function Predictions({ auth, revision, loopId }: { auth: AuthState; revis
   const windowState = requests['prediction-window']!;
   const mineState = requests['predictions/me']!;
   const boardState = requests.leaderboard!;
-  const windowOpen = window?.open && window.loopId === loopId && !windowState.error && !windowState.loading;
+  const windowOpen = window?.open && (window.loopId === loopId || window.loopId === loopId + 1) && !windowState.error && !windowState.loading;
   const available = windowOpen && !mineState.error && !mineState.loading;
   return <div className="prediction-grid">
     <section className="community-panel" aria-label="Next over predictions"><h2>Predict the next over</h2>
-      <p>Choose the total runs, including extras. A correct prediction earns one point.</p>
-      {window && windowOpen ? <p>Innings {window.innings} · Over {window.over} · {selected ? 'Choice locked' : 'Open until its first delivery'}</p>
+      <p>Choose the total runs, including extras. An exact prediction earns 10 points; an adjacent bucket earns 3.</p>
+      {window && windowOpen ? <p>{window.loopId > loopId ? `Next loop ${window.loopId} · ` : ''}Innings {window.innings} · Over {window.over} · {selected ? 'Choice locked' : 'Open until its first delivery'}</p>
         : <p>{windowState.loading ? 'Loading prediction window…' : windowState.error ? 'Prediction window unavailable' : 'Predictions closed'}</p>}
       {token && mineState.loading && <p>Loading your predictions…</p>}
       {!auth.session && <p>Log in to submit your prediction.</p>}
       <div className="prediction-choices">{PREDICTION_BUCKETS.map(bucket => <button key={bucket} type="button"
-        disabled={!available || !auth.profile || Boolean(selected) || busy}
+        disabled={!navigator.onLine || !available || !auth.profile || Boolean(selected) || busy}
         aria-pressed={selected?.bucket === bucket} onClick={() => { void submit(bucket); }}>{bucket.replace('-', '–')} runs</button>)}</div>
       {message && <p role="status">{message}</p>}
       {(windowState.error || mineState.error) && <p role="alert">{windowState.error || mineState.error} <button onClick={() => setRefresh(value => value + 1)}>Retry predictions</button></p>}

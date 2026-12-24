@@ -23,8 +23,8 @@ test('immediate signup, prediction locking, settlement, resource recovery, and l
   await page.route('**/api/me', route => route.fulfill({ json: { userId: user.id, name: 'Test fan', role: 'fan' } }));
   await page.route('**/api/matches/demo', route => route.fulfill({ json: { match: next.state, recentDeliveries: [next.delivery], updatedAt: '' } }));
   await page.route('**/api/matches/demo/prediction-window', route => route.fulfill({ json: { matchId: 'demo', loopId: 1, innings: 1, over: settled ? 3 : 2, open: true } }));
-  await page.route('**/api/matches/demo/leaderboard', route => route.fulfill({ json: { matchId: 'demo', loopId: 1, entries: settled ? [{ userId: user.id, name: 'Test fan', points: 1 }] : [] } }));
-  const mine = () => selected ? [{ userId: user.id, matchId: 'demo', loopId: 1, innings: 1, over: 2, bucket: '0-5', status: settled ? 'settled' : 'pending', points: settled ? 1 : 0 }] : [];
+  await page.route('**/api/matches/demo/leaderboard', route => route.fulfill({ json: { matchId: 'demo', loopId: 1, entries: settled ? [{ userId: user.id, name: 'Test fan', points: 10 }] : [] } }));
+  const mine = () => selected ? [{ userId: user.id, matchId: 'demo', loopId: 1, innings: 1, over: 2, bucket: '0-5', status: settled ? 'settled' : 'pending', points: settled ? 10 : 0 }] : [];
   await page.route('**/api/matches/demo/predictions/me', route => route.fulfill({ json: mine() }));
   await page.route('**/api/matches/demo/predictions', async route => {
     expect(route.request().headers().authorization).toBe(`Bearer ${token}`);
@@ -49,13 +49,13 @@ test('immediate signup, prediction locking, settlement, resource recovery, and l
   await expect(page.getByRole('button', { name: '6–10 runs', exact: true })).toBeDisabled();
   settled = true;
   signal!();
-  await expect(page.getByRole('region', { name: 'Leaderboard', exact: true })).toContainText('1 pt');
-  await expect(page.getByRole('region', { name: 'Next over predictions' })).toContainText('1 point');
+  await expect(page.getByRole('region', { name: 'Leaderboard', exact: true })).toContainText('10 pts');
+  await expect(page.getByRole('region', { name: 'Next over predictions' })).toContainText('10 points');
   // A non-ball event's seq must never advance the match cursor.
   await expect(page.getByRole('region', { name: 'Current innings score' })).toContainText('0/0');
   await page.reload();
   await expect(page.getByRole('region', { name: 'Account', exact: true })).toContainText('Test fan · fan');
-  await expect(page.getByRole('region', { name: 'Leaderboard', exact: true })).toContainText('1 pt');
+  await expect(page.getByRole('region', { name: 'Leaderboard', exact: true })).toContainText('10 pts');
   await page.getByRole('button', { name: 'Log out' }).click();
   await expect(page.getByRole('button', { name: 'Log in', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: '0–5 runs', exact: true })).toBeDisabled();
