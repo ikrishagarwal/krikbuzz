@@ -5,7 +5,7 @@ const user = { id: '00000000-0000-0000-0000-000000000001', aud: 'authenticated',
   app_metadata: {}, user_metadata: { name: 'Test fan' }, created_at: '2026-01-01T00:00:00Z' };
 const token = `${Buffer.from('{"alg":"HS256"}').toString('base64url')}.${Buffer.from(JSON.stringify({ sub: user.id, exp: 2000000000 })).toString('base64url')}.test`;
 
-test('signup confirmation, login, prediction locking, settlement, resource recovery, and logout', async ({ page }) => {
+test('immediate signup, prediction locking, settlement, resource recovery, and logout', async ({ page }) => {
   let settled = false;
   let selected = false;
   let signal: (() => void) | undefined;
@@ -14,11 +14,12 @@ test('signup confirmation, login, prediction locking, settlement, resource recov
   await page.route('**/api/config', route => route.fulfill({ json: { supabaseUrl: 'http://127.0.0.1:54321', supabasePublishableKey: 'sb_publishable_local_test' } }));
   await page.route('**/auth/v1/**', async route => {
     const path = new URL(route.request().url()).pathname;
-    if (path.endsWith('/signup')) return route.fulfill({ json: { user, session: null } });
+
     if (path.endsWith('/token')) return route.fulfill({ json: { access_token: token, refresh_token: 'refresh-local', expires_in: 3600, token_type: 'bearer', user } });
     if (path.endsWith('/user')) return route.fulfill({ json: user });
     return route.fulfill({ json: {} });
   });
+  await page.route('**/api/auth/*', route => route.fulfill({ json: { token, refresh_token: 'refresh-local', expires_in: 3600, user: { id: user.id, email: user.email, name: 'Test fan', role: 'fan' } } }));
   await page.route('**/api/me', route => route.fulfill({ json: { userId: user.id, name: 'Test fan', role: 'fan' } }));
   await page.route('**/api/matches/demo', route => route.fulfill({ json: { match: next.state, recentDeliveries: [next.delivery], updatedAt: '' } }));
   await page.route('**/api/matches/demo/prediction-window', route => route.fulfill({ json: { matchId: 'demo', loopId: 1, innings: 1, over: settled ? 3 : 2, open: true } }));
@@ -42,11 +43,6 @@ test('signup confirmation, login, prediction locking, settlement, resource recov
   await page.getByLabel('Email', { exact: true }).fill('fan@example.com');
   await page.getByLabel('Password', { exact: true }).fill('Local-password-123');
   await page.getByRole('button', { name: 'Create account', exact: true }).click();
-  await expect(page.locator('#account-status')).toContainText('Check your email');
-  await page.getByRole('button', { name: 'Already registered? Log in' }).click();
-  await page.getByLabel('Email', { exact: true }).fill('fan@example.com');
-  await page.getByLabel('Password', { exact: true }).fill('Local-password-123');
-  await page.getByRole('button', { name: 'Log in', exact: true }).click();
   await expect(page.getByRole('region', { name: 'Account', exact: true })).toContainText('Test fan · fan');
   await page.getByRole('button', { name: '0–5 runs', exact: true }).click();
   await expect(page.getByRole('button', { name: '0–5 runs', exact: true })).toHaveAttribute('aria-pressed', 'true');

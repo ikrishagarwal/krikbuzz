@@ -3,7 +3,7 @@ import { SlidingWindow, plainText, wordListAllows } from './community.js';
 import { attachRealtime } from './realtime.js';
 import Fastify from 'fastify';
 import fastifyStatic from '@fastify/static';
-import { createAuthVerifier, publicConfig, type AuthVerifier } from './auth.js';
+import { createAuthVerifier, authenticateCredentials, publicConfig, type AuthVerifier } from './auth.js';
 import type { FastifyRequest } from 'fastify';
 import { PREDICTION_BUCKETS, type PredictionBucket } from '@krikbuzz/shared';
 import type { DeliveryInput, PublicConfig, HealthResponse } from '@krikbuzz/shared';
@@ -18,6 +18,10 @@ export function createApp(options: { store?: MatchStore; staticRoot?: string; au
   });
   const config = options.config ?? publicConfig();
   const auth = options.auth ?? createAuthVerifier(config);
+  for (const mode of ['signup', 'login'] as const) app.post(`/api/auth/${mode}`, async (request, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    return authenticateCredentials(config, mode, request.body, options.store);
+  });
   app.get('/api/config', async () => config);
   async function authenticate(request: FastifyRequest) {
     const bearer = request.headers.authorization?.match(/^Bearer (\S+)$/i)?.[1];

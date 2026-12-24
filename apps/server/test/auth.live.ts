@@ -21,14 +21,16 @@ test('real signup, login, refresh, authenticated chat and Ask, fan denial, and a
   try {
     const email = `release-${Date.now()}@example.com`;
     const password = `Local-${Date.now()}-Test!`;
-    const signup = await auth.auth.signUp({ email, password, options: { data: { name: 'Auth test', role: 'admin' } } });
-    expect(signup.error).toBeNull();
-    userId = signup.data.user?.id;
-    expect(userId).toBeTruthy();
-    expect(signup.data.session).toBeTruthy();
+    const signup = await app.inject({ method: 'POST', url: '/api/auth/signup', payload: { email, password, name: 'Auth test', role: 'admin' } });
+    expect(signup.statusCode).toBe(200);
+    userId = signup.json().user.id;
+    expect(signup.json().user.role).toBe('fan');
+    expect(signup.json().token).toBeTruthy();
+    expect((await auth.auth.setSession({ access_token: signup.json().token, refresh_token: signup.json().refresh_token })).error).toBeNull();
     await auth.auth.signOut();
-    const login = await auth.auth.signInWithPassword({ email, password });
-    expect(login.error).toBeNull();
+    const login = await app.inject({ method: 'POST', url: '/api/auth/login', payload: { email, password } });
+    expect(login.statusCode).toBe(200);
+    expect((await auth.auth.setSession({ access_token: login.json().token, refresh_token: login.json().refresh_token })).error).toBeNull();
     const refresh = await auth.auth.refreshSession();
     expect(refresh.error).toBeNull();
     const headers = { authorization: `Bearer ${refresh.data.session!.access_token}` };

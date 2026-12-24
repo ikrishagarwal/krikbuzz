@@ -23,7 +23,7 @@ test('supplementary events merge, reject stale loops, recover over REST, and nev
   await page.routeWebSocket('**/ws?**', ws => {
     connections++;
     send = event => ws.send(JSON.stringify(event));
-    send({ type: 'ready', seq: current.match.seq });
+    if (connections === 2) send({ type: 'resync_required' }); else send({ type: 'ready', seq: current.match.seq });
   });
   await page.goto('/');
   await expect(page.getByRole('button', { name: 'Retry commentary' })).toBeVisible();
@@ -43,7 +43,7 @@ test('supplementary events merge, reject stale loops, recover over REST, and nev
   await expect(page.getByRole('region', { name: 'Match chat' })).toContainText('<script>alert(1)</script>');
   await expect(page.getByRole('button', { name: 'Post message', exact: true })).toBeDisabled();
   await expect(page.getByRole('button', { name: 'Ask', exact: true })).toBeDisabled();
-  send({ type: 'ball', delivery: second.delivery });
+  send({ type: 'ball', seq: second.delivery.seq, delivery: second.delivery });
   await expect(page.getByRole('region', { name: 'Current innings score' })).toContainText('4/0');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await page.screenshot({ path: testInfo.outputPath('conversation.png'), fullPage: true });
@@ -59,6 +59,7 @@ test('signed-in chat and Ask preserve input on error and show grounded answers',
   let fail = true;
   await page.route('**/api/config', route => route.fulfill({ json: { supabaseUrl: 'http://127.0.0.1:54321', supabasePublishableKey: 'sb_publishable_local_test' } }));
   await page.route('**/auth/v1/**', route => route.fulfill({ json: route.request().url().includes('/token') ? { access_token: token, refresh_token: 'refresh', expires_in: 3600, token_type: 'bearer', user } : user }));
+  await page.route('**/api/auth/*', route => route.fulfill({ json: { token, refresh_token: 'refresh-local', expires_in: 3600, user } }));
   await page.route('**/api/me', route => route.fulfill({ json: { userId: user.id, name: 'Test fan', role: 'fan' } }));
   await page.route('**/api/matches/demo', route => route.fulfill({ json: { match: first.state, recentDeliveries: [first.delivery], updatedAt: '' } }));
   await page.route('**/api/matches/demo/prediction-window', route => route.fulfill({ json: { matchId: 'demo', loopId: 1, innings: 1, over: 2, open: true } }));
