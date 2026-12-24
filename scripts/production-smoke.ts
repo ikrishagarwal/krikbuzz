@@ -16,6 +16,9 @@ async function main() {
   for (const path of assets) await get(path);
   assert.deepEqual(await (await get('/api/health')).json(), { status: 'ok' });
   await get('/api/ready');
+  const manifest = await (await get('/manifest.webmanifest')).json();
+  assert.equal(manifest.display, 'standalone');
+  await get('/sw.js');
   const config = await (await get('/api/config')).json();
   assert.deepEqual(Object.keys(config).sort(), ['supabasePublishableKey', 'supabaseUrl']);
   const before = await (await get('/api/matches/demo')).json() as MatchSnapshot;

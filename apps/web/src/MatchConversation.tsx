@@ -1,17 +1,18 @@
+import { useDraft } from './useDraft';
 import { useState, type FormEvent } from 'react';
 import type { AskAnswer, ChatMessage } from '@krikbuzz/shared';
 import type { AuthState } from './useAuth';
 import type { ResourceName, useMatch } from './useMatch';
 
 export function MatchConversation({ auth, match }: { auth: AuthState; match: ReturnType<typeof useMatch> }) {
-  const [message, setMessage] = useState('');
-  const [question, setQuestion] = useState('');
+  const [message, setMessage] = useDraft('krikbuzz-chat-draft');
+  const [question, setQuestion] = useDraft('krikbuzz-ask-draft');
   const [answer, setAnswer] = useState<AskAnswer | null>(null);
   const [chatError, setChatError] = useState('');
   const [askError, setAskError] = useState('');
   const [posting, setPosting] = useState(false);
   const [asking, setAsking] = useState(false);
-  const signedIn = !!auth.session && !!auth.profile;
+  const signedIn = !!auth.session && !!auth.profile && match.connection !== 'offline';
   function resourceStatus(name: ResourceName) {
     const state = match.requests[name];
     return state.error ? <div className="resource-error" role="status"><p>{state.error}</p><button type="button" onClick={() => match.refreshResources(name)}>Retry {name}</button></div> : null;

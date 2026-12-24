@@ -3,6 +3,7 @@ import { formatOvers, type Delivery, type InningsScore, type MatchState } from '
 import { MatchConversation } from './MatchConversation';
 import { Predictions } from './Predictions';
 import { Admin } from './Admin';
+import { Features } from './Features';
 import { Account } from './Account';
 import { useAuth } from './useAuth';
 import { useMatch } from './useMatch';
@@ -162,9 +163,12 @@ export function App() {
       <p className="connection-status" role="status" aria-live="polite" aria-atomic="true" aria-label="Score connection">{({ connecting: 'Connecting to live scores…', live: 'Live score connection', reconnecting: 'Reconnecting to live scores…', offline: 'Offline. Showing the last received score.' })[match.connection]}</p>
       {error && <div className="error-banner"><div><strong>{snapshot ? 'Score updates paused' : 'Match unavailable'}</strong>
         <p>{error}{snapshot ? ' The last received score is shown below.' : ''}</p></div><button type="button" onClick={retry}>Try again</button></div>}
+      {!snapshot && match.connection === 'offline' && <p role="status">You’re offline and no saved scorecard is available. Connect to load the match.</p>}
       {!snapshot && !error && <section className="loading-panel" aria-busy="true" aria-label="Loading match"><div className="loading-stumps" aria-hidden="true"><i /><i /><i /></div><h2>Getting the match ready</h2><p>Fetching the latest score…</p></section>}
+      {snapshot && match.connection === 'offline' && <p role="status">Saved scorecard · Last received {lastSynced?.toLocaleString() ?? snapshot.updatedAt}. This score may be stale.</p>}
       {snapshot && <Scorecard match={snapshot.match} deliveries={snapshot.recentDeliveries} />}
       <Account auth={auth} />
+      <Features auth={auth} />
       {snapshot && <Predictions auth={auth} revision={revision} loopId={snapshot.match.loopId} />}
       {snapshot && <MatchConversation auth={auth} match={match} />}
       <Admin auth={auth} />

@@ -1,3 +1,4 @@
+import { loadScore, saveScore } from './offline';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { isMatchSnapshot, applyStreamDelivery, mergeResources, type ChatMessage, type Commentary, type InningsSummary, type MatchSnapshot, type StreamEvent } from '@krikbuzz/shared';
 
@@ -57,7 +58,9 @@ export function useMatch() {
     const controller = new AbortController();
     const publish = () => {
       if (disposed) return;
-      setSnapshot(current.current); setLastSynced(new Date());
+      const receivedAt = new Date().toISOString();
+      setSnapshot(current.current); setLastSynced(new Date(receivedAt));
+      if (current.current) void saveScore(current.current, receivedAt);
       const loopId = current.current?.match.loopId;
       if (loopId) setResources(previous => ({ ...previous,
         commentary: previous.commentary.filter(item => item.loopId === loopId),
@@ -112,7 +115,14 @@ export function useMatch() {
         socket.onerror = () => socket?.close();
       } catch { reconnect(); }
     }
-    void connect();
+    void (async () => {
+      if (!current.current) {
+        const saved = await loadScore();
+        if (disposed) return;
+        if (saved) { current.current = saved.snapshot; setSnapshot(saved.snapshot); setLastSynced(new Date(saved.receivedAt)); }
+      }
+      await connect();
+    })();
     const watchdog = setInterval(() => { if (socket && Date.now() - lastMessage > 45000) socket.close(); }, 5000);
     const online = () => setAttempt(value => value + 1);
     const offline = () => { clearTimeout(timer); setConnection('offline'); setError('You’re offline. Reconnect to get the latest score.'); if (socket) { socket.onclose = null; socket.close(); } };

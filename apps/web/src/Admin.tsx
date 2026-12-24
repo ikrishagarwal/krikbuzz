@@ -27,6 +27,6 @@ export function Admin({ auth }: { auth: AuthState }) {
       <label>Extras<input name="extras" type="number" min="0" max="6" defaultValue="0" required /></label>
       <label>Extra type<select name="extraType">{['none', 'wide', 'no_ball', 'bye', 'leg_bye'].map(type => <option key={type}>{type}</option>)}</select></label>
       <label>Wicket<select name="wicket"><option value="">None</option>{['bowled', 'caught', 'run_out'].map(type => <option key={type}>{type}</option>)}</select></label>
-      <button disabled={busy}>{busy ? 'Submitting…' : 'Simulate delivery'}</button>
+      <button disabled={busy || !navigator.onLine}>{busy ? 'Submitting…' : 'Simulate delivery'}</button>
     </form><p role="status">{message}</p></section>;
 }
