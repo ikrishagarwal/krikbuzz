@@ -14,10 +14,14 @@ async function main() {
   const assets = [...html.matchAll(/(?:src|href)="(\/assets\/[^\"]+)"/g)].map(match => match[1]!);
   assert.ok(assets.length >= 2, 'Production JavaScript and CSS assets');
   for (const path of assets) await get(path);
-  for (const path of ['/api/health', '/api/ready']) await get(path);
+  assert.deepEqual(await (await get('/api/health')).json(), { status: 'ok' });
+  await get('/api/ready');
   const config = await (await get('/api/config')).json();
   assert.deepEqual(Object.keys(config).sort(), ['supabasePublishableKey', 'supabaseUrl']);
   const before = await (await get('/api/matches/demo')).json() as MatchSnapshot;
+  assert.equal((await (await get('/api/matches')).json()).matches[0].matchId, 'demo');
+  const balls = await (await get(`/api/matches/demo/balls?since=${before.match.seq}`)).json();
+  assert.ok(Array.isArray(balls.balls));
   const resources: Record<string, number> = {};
   for (const name of ['chat', 'commentary', 'summaries']) {
     const data: unknown = await (await get(`/api/matches/demo/${name}`)).json();
@@ -44,7 +48,7 @@ async function main() {
           assert.notEqual(event.type, 'resync_required');
           if (event.type === 'ready') { assert.equal(event.seq, cursor); ready = true; }
           if (event.type === 'ball') {
-            assert.equal(event.delivery.seq, cursor + 1); cursor++;
+            assert.equal(event.seq, event.delivery.seq); assert.equal(event.delivery.seq, cursor + 1); cursor++;
             if (ready) { clearTimeout(timer); socket.close(); resolve(cursor); }
           }
         } catch { fail(new Error('WebSocket ordering or readiness failed')); }

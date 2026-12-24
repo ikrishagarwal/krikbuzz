@@ -1,3 +1,4 @@
+import { metrics } from './metrics.js';
 import { moderate } from './ai.js';
 import { SlidingWindow, plainText, wordListAllows } from './community.js';
 import { attachRealtime } from './realtime.js';
@@ -21,6 +22,27 @@ export function createApp(options: { store?: MatchStore; staticRoot?: string; au
   for (const mode of ['signup', 'login'] as const) app.post(`/api/auth/${mode}`, async (request, reply) => {
     reply.header('Cache-Control', 'no-store');
     return authenticateCredentials(config, mode, request.body, options.store);
+  });
+  app.get('/api/matches', async (_request, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    if (!options.store) return reply.code(503).send({ message: 'Match unavailable' });
+    return { matches: [(await options.store.snapshot()).match] };
+  });
+  app.get<{ Params: { id: string }; Querystring: { since?: string } }>('/api/matches/:id/balls', async (request, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    if (request.params.id !== 'demo') return reply.code(404).send({ message: 'Match not found' });
+    const raw = request.query.since;
+    if (raw === undefined || !/^\d+$/.test(raw) || !Number.isSafeInteger(Number(raw))) return reply.code(422).send({ message: 'Invalid cursor' });
+    if (!options.store?.replay) return reply.code(503).send({ message: 'Match unavailable' });
+    let cursor = Number(raw); let highWater: number | undefined; const balls = [];
+    while (true) {
+      const page = await options.store.replay(cursor);
+      if (cursor > page.seq || cursor < page.oldest - 1) return reply.code(422).send({ message: 'Cursor unavailable' });
+      highWater ??= page.seq;
+      balls.push(...page.deliveries.filter(ball => ball.seq <= highWater!)); if (!page.deliveries.length || page.deliveries.at(-1)!.seq >= highWater) break;
+      cursor = page.deliveries.at(-1)!.seq;
+    }
+    return { balls };
   });
   app.get('/api/config', async () => config);
   async function authenticate(request: FastifyRequest) {
@@ -115,8 +137,9 @@ export function createApp(options: { store?: MatchStore; staticRoot?: string; au
   });
   const closeRealtime = attachRealtime(app.server, options.store);
   app.addHook('preClose', closeRealtime);
+  if (process.env.ACK_PROBE_ENABLED === 'true') app.get('/api/diagnostics/realtime', async () => ({ ...metrics }));
   app.get('/api/health', async (): Promise<HealthResponse> => ({
-    status: 'ok', service: 'krikbuzz-live',
+    status: 'ok',
   }));
   app.get('/api/ready', async (_request, reply) => {
     try {

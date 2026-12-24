@@ -36,7 +36,7 @@ test('WebSocket delivery advances the displayed score', async ({ page }) => {
   let send: (() => void) | undefined;
   await page.routeWebSocket('**/ws?**', ws => {
     ws.send(JSON.stringify({ type: 'ready', seq: first.state.seq }));
-    send = () => ws.send(JSON.stringify({ type: 'ball', delivery: second.delivery }));
+    send = () => ws.send(JSON.stringify({ type: 'ball', seq: second.delivery.seq, delivery: second.delivery }));
   });
   await page.route('**/api/matches/demo', route => route.fulfill({ json: snapshot() }));
   await page.goto('/');
@@ -75,6 +75,11 @@ test('failed updates keep the last score visible and retry resumes updates', asy
   await expect(page.getByLabel('Score connection')).toContainText('Offline');
   await expect(score).toContainText('4/0');
   recovered = true;
+  await page.routeWebSocket('**/ws?**', ws => {
+    expect(new URL(ws.url()).searchParams.get('since')).toBe(String(first.state.seq));
+    ws.send(JSON.stringify({ type: 'ball', seq: second.delivery.seq, delivery: second.delivery }));
+    ws.send(JSON.stringify({ type: 'ready', seq: second.state.seq }));
+  });
   await page.getByRole('button', { name: 'Try again' }).click();
   await expect(score).toContainText('10/0');
 });

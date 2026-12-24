@@ -7,7 +7,7 @@ test('process health is available without database credentials', async () => {
   try {
     const response = await app.inject('/api/health');
     expect(response.statusCode).toBe(200);
-    expect(response.json()).toEqual({ status: 'ok', service: 'krikbuzz-live' });
+    expect(response.json()).toEqual({ status: 'ok' });
   } finally { await app.close(); }
 });
 

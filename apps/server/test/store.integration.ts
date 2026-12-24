@@ -7,6 +7,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } fr
 import { migrate } from '../src/migrations.js';
 import { PostgresMatchStore } from '../src/store.js';
 import { initialMatch } from '../src/engine.js';
+import { metrics as realtimeMetrics } from '../src/metrics.js';
 import { createApp } from '../src/app.js';
 
 const connectionString = process.env.TEST_DATABASE_URL;
@@ -75,7 +76,7 @@ describe('database match pipeline', () => {
       expect((await restarted.snapshot()).recentDeliveries.map(ball => ball.seq)).toEqual([1, 2]);
     } finally { await restartedPool.end(); }
   });
-  test('new loops keep global sequence and prune only old loops', async () => {
+  test('new loops retain globally sequenced history', async () => {
     const completed = initialMatch(30, 2);
     completed.status = 'completed';
     await pool.query("UPDATE public.matches SET state = $1, seq = 30, loop_id = 2 WHERE id = 'demo'", [JSON.stringify(completed)]);
@@ -233,7 +234,7 @@ describe('predictions and ordered publication', () => {
     expect((await store.predictions(user))[0]).toMatchObject({ status: 'settled', points: 10 });
     expect(await store.window()).toMatchObject({ open: true, loopId: 2, innings: 1, over: 1 });
   });
-  test('loop scores are isolated and only current/previous predictions are retained', async () => {
+  test('loop scores are isolated and historical predictions are retained', async () => {
     await store.predict(user, choice);
     const state = initialMatch(); state.status = 'completed'; await setState(state);
     await store.simulate(dot);
@@ -242,7 +243,7 @@ describe('predictions and ordered publication', () => {
     await store.predict(user, { ...choice, loopId: 2 });
     const next = (await store.snapshot()).match; next.status = 'completed'; await setState(next);
     await store.simulate(dot);
-    expect((await pool.query('SELECT loop_id FROM public.predictions')).rows).toEqual([{ loop_id: 2 }]);
+    expect((await pool.query('SELECT loop_id FROM public.predictions')).rows).toEqual([{ loop_id: 1 }, { loop_id: 2 }]);
   });
   test('leaderboard breaks ties by name then ID and limits results to ten', async () => {
     await store.predict(user, choice); await store.predict(other, choice);
@@ -273,6 +274,8 @@ describe('predictions and ordered publication', () => {
     expect((await store.predictions(user))[0]).toMatchObject({ status: 'settled', points: 10 });
   });
   test('50 clients receive 30 committed deliveries in order and ten recover from their cursors', async () => {
+    const previousProbe = process.env.ACK_PROBE_ENABLED; process.env.ACK_PROBE_ENABLED = 'true';
+    realtimeMetrics.ackSamples = 0; realtimeMetrics.ackMaxMs = 0; realtimeMetrics.ackOverOneSecond = 0;
     const published = new Map<number, number>();
     const samples: number[] = [];
     const stop = store.subscribe(ball => published.set(ball.seq, performance.now()));
@@ -282,7 +285,7 @@ describe('predictions and ordered publication', () => {
     const clients: WebSocket[] = [];
     const seen = Array.from({ length: 50 }, () => [] as number[]);
     const connect = (i: number, since: number) => new Promise<void>((resolve, reject) => {
-      const ws = new WebSocket(`ws://127.0.0.1:${address.port}/ws?matchId=demo&since=${since}`);
+      const ws = new WebSocket(`ws://127.0.0.1:${address.port}/ws?matchId=demo&since=${since}&ack=1`);
       clients[i] = ws; ws.on('error', reject);
       let replaying = true;
       ws.on('message', data => {
@@ -291,7 +294,7 @@ describe('predictions and ordered publication', () => {
         if (event.type === 'resync_required') reject(new Error('Unexpected cursor loss'));
         if (event.type === 'ball') {
           seen[i]!.push(event.delivery.seq);
-          if (!replaying) samples.push(performance.now() - published.get(event.delivery.seq)!);
+          if (!replaying) { samples.push(performance.now() - published.get(event.delivery.seq)!); ws.send(JSON.stringify({ type: 'ack', seq: event.seq })); }
         }
       });
     });
@@ -308,7 +311,10 @@ describe('predictions and ordered publication', () => {
       samples.sort((a, b) => a - b);
       expect(samples).toHaveLength(1450);
       expect(samples.every(value => Number.isFinite(value) && value >= 0 && value < 1000)).toBe(true);
+      await expect.poll(() => realtimeMetrics.ackSamples).toBe(1450);
+      expect(realtimeMetrics.ackOverOneSecond).toBe(0); expect(realtimeMetrics.ackMaxMs).toBeLessThan(1000);
       const metrics = {
+        beforeCommitAcknowledgement: { samples: realtimeMetrics.ackSamples, maxMs: realtimeMetrics.ackMaxMs, allUnderOneSecond: true },
         clients: 50, deliveries: 30, recoveredClients: 10, recoveredDeliveries: 50,
         samples: samples.length, median: samples[Math.floor(samples.length / 2)],
         p95: samples[Math.ceil(samples.length * 0.95) - 1], max: samples.at(-1),
@@ -317,7 +323,7 @@ describe('predictions and ordered publication', () => {
       await mkdir('test-results', { recursive: true });
       await writeFile('test-results/realtime-local.json', JSON.stringify(metrics, null, 2) + '\n');
       console.info('LOCAL_POST_COMMIT_PUBLICATION_LATENCY_MS', JSON.stringify(metrics));
-    } finally { stop(); for (const ws of clients) ws.terminate(); await app.close(); }
+    } finally { if (previousProbe === undefined) delete process.env.ACK_PROBE_ENABLED; else process.env.ACK_PROBE_ENABLED = previousProbe; stop(); for (const ws of clients) ws.terminate(); await app.close(); }
   }, 30000);
   test('publishes after commit, manual delivery resets deadline, and replay survives restart', async () => {
     const seen: number[] = [];
@@ -395,7 +401,7 @@ describe('chat, grounded Ask, commentary, and summaries', () => {
       expect((await store.commentary())).toHaveLength(1);
     } finally { stopBall(); stopExtra(); }
   });
-  test('Ask snapshot includes extras and summaries are idempotent, recoverable, and retained for two loops', async () => {
+  test('Ask snapshot includes extras and summaries are idempotent, recoverable, and retained across loops', async () => {
     await store.simulate({ ...dot, extraType: 'wide', extras: 1 });
     for (let n = 0; n < 6; n++) await store.simulate({ ...dot, runsBat: 4 });
     await store.flushBackground();
@@ -414,7 +420,7 @@ describe('chat, grounded Ask, commentary, and summaries', () => {
     const next = (await store.snapshot()).match; next.status = 'completed';
     await pool.query("UPDATE public.matches SET state = $1 WHERE id = 'demo'", [JSON.stringify(next)]);
     await store.simulate(dot); await store.flushBackground();
-    expect((await pool.query('SELECT * FROM public.innings_summaries')).rows).toHaveLength(0);
+    expect((await pool.query('SELECT * FROM public.innings_summaries')).rows).toHaveLength(2);
   });
   test('clients cannot insert summaries and Ask enforces auth, length, and ten-per-minute limit', async () => {
     await pool.query('INSERT INTO auth.users (id) VALUES ($1)', [user]);
@@ -462,6 +468,27 @@ test('scoring progresses while background provider work hangs and Ask keeps its 
     resolveIntent({ intent: 'score', player: '', overs: 3, innings: 1 });
     expect(await answer).toMatchObject({ loopId: 1, seq: 2, text: 'Innings 1: 5/0 in 0.1 overs, including 1 extras.' });
   } finally { vi.restoreAllMocks(); await store.flushBackground(); }
+});
+
+test('replays more than 4096 persisted deliveries across loops in pages of 500 after restart', async () => {
+  const { advanceMatch } = await import('../src/engine.js');
+  let state = initialMatch();
+  const deliveries = [];
+  for (let i = 0; i < 5100; i++) { const next = advanceMatch(state); state = next.state; deliveries.push(next.delivery); }
+  await pool.query(`INSERT INTO public.balls (match_id,seq,loop_id,innings,"over",ball,batter,bowler,runs_bat,extras,extra_type,wicket,legal,score_after,delivery)
+    SELECT 'demo',(d->>'seq')::bigint,(d->>'loopId')::int,(d->>'innings')::int,(d->>'over')::int,(d->>'ball')::int,
+      d->>'batter',d->>'bowler',(d->>'runsBat')::int,(d->>'extras')::int,d->>'extraType',d->>'wicket',(d->>'legal')::boolean,d->'scoreAfter',d
+    FROM jsonb_array_elements($1::jsonb) d`, [JSON.stringify(deliveries)]);
+  await pool.query("UPDATE public.matches SET state=$1,seq=$2,loop_id=$3 WHERE id='demo'", [JSON.stringify(state),state.seq,state.loopId]);
+  const restarted = new PostgresMatchStore(pool);
+  const recovered: number[] = [];
+  let cursor = 0;
+  while (cursor < state.seq) {
+    const page = await restarted.replay(cursor);
+    expect(page.oldest).toBe(1); expect(page.deliveries.length).toBeLessThanOrEqual(500);
+    recovered.push(...page.deliveries.map(d => d.seq)); cursor = recovered.at(-1)!;
+  }
+  expect(recovered).toEqual(deliveries.map(d => d.seq)); expect(state.loopId).toBeGreaterThan(2);
 });
 
 test('forward migration recalculates all nine settled buckets and preserves pending/void predictions', async () => {

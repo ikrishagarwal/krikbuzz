@@ -1,3 +1,4 @@
+import { beforeCommit, publication, metrics } from './metrics.js';
 import { buildSummary } from './summaries.js';
 import type { InningsScore, InningsSummary } from '@krikbuzz/shared';
 import { answerQuestion } from './ask.js';
@@ -126,6 +127,7 @@ export class PostgresMatchStore implements MatchStore {
     finally { client.release(); }
     this.publishSupplementary({ type: 'chat', message }); return message;
   }
+  private lastDeliveryAt = 0;
   private listeners = new Set<(delivery: Delivery) => void>();
   private pending: Promise<unknown> = Promise.resolve();
   constructor(private readonly pool: Pool) {}
@@ -139,7 +141,7 @@ export class PostgresMatchStore implements MatchStore {
     const result = await this.pool.query(`SELECT seq,
       coalesce((SELECT min(seq) FROM public.balls WHERE match_id = m.id), m.seq + 1) AS oldest,
       coalesce((SELECT jsonb_agg(b.delivery ORDER BY b.seq) FROM (
-        SELECT seq, delivery FROM public.balls WHERE match_id = m.id AND seq > $1 ORDER BY seq LIMIT 4097
+        SELECT seq, delivery FROM public.balls WHERE match_id = m.id AND seq > $1 ORDER BY seq LIMIT 500
       ) b), '[]'::jsonb) AS deliveries FROM public.matches m WHERE id = 'demo'`, [since]);
     if (!result.rowCount) throw new Error('Demo match is not seeded');
     const row = result.rows[0];
@@ -222,13 +224,19 @@ export class PostgresMatchStore implements MatchStore {
       await client.query(`UPDATE public.matches SET state = $1, seq = $2, loop_id = $3, status = $4,
         next_ball_at = clock_timestamp() + interval '2.5 seconds', updated_at = clock_timestamp()
         WHERE id = 'demo'`, [JSON.stringify(state), state.seq, state.loopId, state.status]);
-      // Keep current and previous loop. The global sequence remains in matches.
-      if (state.deliveryIndex === 1 && state.loopId > 2) {
-        await client.query("DELETE FROM public.innings_summaries WHERE match_id = 'demo' AND loop_id < $1", [state.loopId - 1]);
-        await client.query("DELETE FROM public.predictions WHERE match_id = 'demo' AND loop_id < $1", [state.loopId - 1]);
-        await client.query("DELETE FROM public.balls WHERE match_id = 'demo' AND loop_id < $1", [state.loopId - 1]);
-      }
+      beforeCommit(delivery.seq);
       await client.query('COMMIT');
+      const now = performance.now();
+      if (this.lastDeliveryAt) {
+        metrics.deliveryIntervalMs = now - this.lastDeliveryAt;
+        metrics.deliveryMaxIntervalMs = Math.max(metrics.deliveryMaxIntervalMs, metrics.deliveryIntervalMs);
+        if (!input && metrics.deliveryIntervalMs > 3000) {
+          metrics.deliveryDelays++;
+          console.warn('Automatic delivery delayed', { intervalMs: Math.round(metrics.deliveryIntervalMs), possibleCauses: 'hosting pause, process scheduling, or database latency' });
+        }
+      }
+      this.lastDeliveryAt = now;
+      publication(delivery.seq);
       for (const listener of this.listeners) {
         try { listener(delivery); } catch { /* A subscriber cannot roll back a committed ball. */ }
       }

@@ -79,24 +79,34 @@ test('slow clients disconnect and release their subscription', async () => {
   } finally { spy.mockRestore(); ws.terminate(); await app.close(); }
 });
 
-test('bounds the replay buffer and cleans up while history is still pending', async () => {
+test('recovers overflow from persisted pages across more than 4096 deliveries', async () => {
   let listener: ((ball: Delivery) => void) | undefined;
-  let subscribed = 0;
   let finish: ((history: Replay) => void) | undefined;
+  const delivery = applyDelivery(initialMatch(), input).delivery;
+  const history = Array.from({ length: 5100 }, (_, i) => ({ ...delivery, seq: i + 1 }));
+  let first = true;
   const app = createApp({ store: { ready: async () => {}, snapshot: async () => { throw new Error(); },
-    subscribe: callback => { listener = callback; subscribed++; return () => { subscribed--; }; },
-    replay: () => new Promise(resolve => { finish = resolve; }) } });
+    subscribe: callback => { listener = callback; return () => {}; },
+    replay: async since => {
+      if (first) { first = false; return new Promise(resolve => { finish = resolve; }); }
+      return { oldest: 1, seq: 5100, deliveries: history.filter(d => d.seq > since).slice(0,500) };
+    } } });
   await app.listen({ host: '127.0.0.1', port: 0 });
   const address = app.server.address() as { port: number };
   const ws = new WebSocket(`ws://127.0.0.1:${address.port}/ws?matchId=demo&since=0`);
+  const seen: number[] = [];
   try {
+    const ready = new Promise<void>((resolve, reject) => ws.on('message', raw => {
+      const event = JSON.parse(String(raw));
+      if (event.type === 'ball') { expect(event.seq).toBe(event.delivery.seq); seen.push(event.seq); }
+      if (event.type === 'ready') resolve(); if (event.type === 'resync_required') reject(new Error('Unexpected resync'));
+    }));
     await new Promise(resolve => ws.once('open', resolve));
-    const closed = new Promise(resolve => ws.once('close', resolve));
-    const delivery = applyDelivery(initialMatch(), input).delivery;
-    for (let i = 0; i < 4097; i++) listener!({ ...delivery, seq: i + 1 });
-    await closed;
-    await vi.waitFor(() => expect(subscribed).toBe(0));
-  } finally { finish?.({ oldest: 1, seq: 0, deliveries: [] }); ws.terminate(); await app.close(); }
+    for (const ball of history) listener!(ball);
+    finish!({ oldest: 1, seq: 0, deliveries: [] });
+    await ready;
+    expect(seen).toEqual(history.map(d => d.seq));
+  } finally { ws.terminate(); await app.close(); }
 });
 
 test('heartbeats disconnect a client that does not answer ping', async () => {

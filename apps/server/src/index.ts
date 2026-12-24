@@ -1,3 +1,4 @@
+import { metrics } from './metrics.js';
 import { createApp } from './app.js';
 import { fileURLToPath } from 'node:url';
 import { createPool } from './database.js';
@@ -17,7 +18,7 @@ if (store) {
   await store.seed();
   store.startEnrichment();
   if (process.env.SIMULATOR_ENABLED !== 'false') {
-    stopSimulator = startSimulator(() => store.tick(), () => app.log.error('Simulator tick failed; retrying.'));
+    stopSimulator = startSimulator(() => store.tick(), () => { metrics.deliveryFailures++; app.log.error('Simulator database tick failed; retrying.'); });
   }
 } else {
   app.log.warn('DATABASE_URL is missing. Health is available; match endpoints return 503.');

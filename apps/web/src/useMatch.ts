@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { applyStreamDelivery, mergeResources, type ChatMessage, type Commentary, type InningsSummary, type MatchSnapshot, type StreamEvent } from '@krikbuzz/shared';
+import { isMatchSnapshot, applyStreamDelivery, mergeResources, type ChatMessage, type Commentary, type InningsSummary, type MatchSnapshot, type StreamEvent } from '@krikbuzz/shared';
 
 type Resources = { chat: ChatMessage[]; commentary: Commentary[]; summaries: InningsSummary[] };
 export type ResourceName = keyof Resources;
@@ -76,20 +76,24 @@ export function useMatch() {
       if (!navigator.onLine) { reconnect(); return; }
       setConnection(current.current ? 'reconnecting' : 'connecting');
       try {
-        const response = await fetch('/api/matches/demo', { cache: 'no-store', signal: AbortSignal.any([controller.signal, AbortSignal.timeout(7000)]) });
-        if (!response.ok) throw new Error('Match unavailable');
-        const next = await response.json() as MatchSnapshot;
-        if (disposed) return;
-        current.current = next; publish();
-        socket = new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/ws?matchId=demo&since=${next.match.seq}`);
+        if (!current.current) {
+          const response = await fetch('/api/matches/demo', { cache: 'no-store', signal: AbortSignal.any([controller.signal, AbortSignal.timeout(7000)]) });
+          if (!response.ok) throw new Error('Match unavailable');
+          const next = await response.json() as MatchSnapshot;
+          if (!isMatchSnapshot(next)) throw new Error('Invalid snapshot');
+          if (disposed) return;
+          current.current = next; publish();
+        }
+        socket = new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/ws?matchId=demo&since=${current.current.match.seq}`);
         lastMessage = Date.now();
         socket.onmessage = message => {
           if (disposed) return;
           lastMessage = Date.now();
           try {
             const event = JSON.parse(String(message.data)) as StreamEvent;
-            if (event.type === 'resync_required') { socket?.close(); return; }
+            if (event.type === 'resync_required') { current.current = null; socket?.close(); return; }
             if (event.type === 'ball' && current.current) {
+              if (event.seq !== event.delivery.seq) throw new Error('Invalid event sequence');
               const loop = current.current.match.loopId;
               current.current = applyStreamDelivery(current.current, event.delivery); publish();
               if (current.current.match.loopId !== loop) refreshResources();
@@ -98,11 +102,11 @@ export function useMatch() {
             if (event.type === 'commentary' && event.commentary.loopId === current.current?.match.loopId) setResources(previous => ({ ...previous, commentary: mergeResources(previous.commentary, [event.commentary], event.commentary.loopId).sort((a, b) => a.seq - b.seq).slice(-50) }));
             if (event.type === 'summary' && event.summary.loopId === current.current?.match.loopId) setResources(previous => ({ ...previous, summaries: mergeResources(previous.summaries, [event.summary], event.summary.loopId).sort((a, b) => a.innings - b.innings) }));
             if (event.type === 'ready') {
-              if (event.seq !== current.current?.match.seq) { socket?.close(); return; }
+              if (event.seq !== current.current?.match.seq) { current.current = null; socket?.close(); return; }
               failures = 0; setConnection('live'); setError(null); setRevision(value => value + 1); refreshResources();
             }
             if (event.type === 'prediction_window' || event.type === 'leaderboard') setRevision(value => value + 1);
-          } catch { socket?.close(); }
+          } catch { current.current = null; socket?.close(); }
         };
         socket.onclose = reconnect;
         socket.onerror = () => socket?.close();

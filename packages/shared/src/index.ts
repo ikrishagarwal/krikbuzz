@@ -1,4 +1,4 @@
-export type HealthResponse = { status: 'ok'; service: 'krikbuzz-live' };
+export type HealthResponse = { status: 'ok' };
 
 export type ExtraType = 'none' | 'wide' | 'no_ball' | 'bye' | 'leg_bye';
 export type Wicket = 'bowled' | 'caught' | 'run_out';
@@ -79,7 +79,7 @@ export function formatOvers(legalBalls: number): string {
 export * from './engine.js';
 export type StreamEvent =
   | SupplementaryEvent
-  | { type: 'ball'; delivery: Delivery }
+  | { type: 'ball'; seq: number; delivery: Delivery }
   | { type: 'ready'; seq: number }
   | { type: 'resync_required' }
   | { type: 'heartbeat' }
@@ -122,4 +122,19 @@ export interface InningsSummary {
 }
 export function mergeResources<T extends { id: string; loopId?: number }>(existing: T[], incoming: T[], loopId?: number): T[] {
   return [...new Map([...existing, ...incoming].filter(item => loopId === undefined || item.loopId === undefined || item.loopId === loopId).map(item => [item.id, item])).values()];
+}
+
+export function isMatchSnapshot(value: unknown): value is MatchSnapshot {
+  if (!value || typeof value !== 'object') return false;
+  const snapshot = value as MatchSnapshot; const m = snapshot.match;
+  const count = (n: unknown, max = Number.MAX_SAFE_INTEGER) => Number.isSafeInteger(n) && Number(n) >= 0 && Number(n) <= max;
+  if (!m || m.matchId !== 'demo' || !count(m.seq) || !count(m.loopId) || m.loopId < 1 || !count(m.deliveryIndex) ||
+      ![1,2].includes(m.innings) || !['live','completed'].includes(m.status) || !count(m.maxOvers,20) || m.maxOvers < 1 ||
+      !Array.isArray(m.teams) || m.teams.length !== 2 || !Array.isArray(m.scorecards) || m.scorecards.length !== 2 ||
+      typeof snapshot.updatedAt !== 'string' || !Array.isArray(snapshot.recentDeliveries)) return false;
+  if (!m.teams.every(t => t && typeof t.id === 'string' && typeof t.name === 'string' && typeof t.shortName === 'string' && Array.isArray(t.players) && t.players.length === 11 && t.players.every(p => typeof p === 'string'))) return false;
+  return m.scorecards.every(s => s && count(s.runs) && count(s.wickets,10) && count(s.legalBalls,m.maxOvers*6) && count(s.extras) &&
+    count(s.striker,10) && count(s.nonStriker,10) && count(s.nextBatter,11) && typeof s.freeHit === 'boolean' &&
+    Array.isArray(s.batters) && s.batters.length === 11 && s.batters.every(b => b && typeof b.name === 'string' && count(b.runs) && count(b.balls) && count(b.fours) && count(b.sixes)) &&
+    Array.isArray(s.bowlers) && s.bowlers.length > 0 && s.bowlers.every(b => b && typeof b.name === 'string' && count(b.runs) && count(b.legalBalls) && count(b.wickets,10)));
 }
