@@ -36,9 +36,11 @@ test('real signup, login, refresh, authenticated chat and Ask, fan denial, and a
     const headers = { authorization: `Bearer ${refresh.data.session!.access_token}` };
     expect((await app.inject({ url: '/api/me', headers })).json().role).toBe('fan');
     const chat = await app.inject({ url: '/api/matches/demo/chat', method: 'POST', headers, payload: { text: 'A fine opening spell' } });
-    expect(chat.statusCode).toBe(201);
+    expect(chat.statusCode).toBe(process.env.GEMINI_API_KEY || process.env.GROQ_API_KEY ? 201 : 503);
+    if (chat.statusCode === 201) {
     expect(chat.json()).toMatchObject({ userId, name: 'Auth test', text: 'A fine opening spell' });
     expect((await app.inject({ url: '/api/matches/demo/chat' })).json()).toContainEqual(chat.json());
+    }
     const ask = await app.inject({ url: '/api/matches/demo/ask', method: 'POST', headers, payload: { question: 'What is the current score?' } });
     expect(ask.statusCode).toBe(200);
     expect(ask.json()).toMatchObject({ status: 'answered' });

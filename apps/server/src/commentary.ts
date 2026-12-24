@@ -25,3 +25,12 @@ export function renderCommentary(d: Delivery, template?: string) {
   const fields: Record<string, string | number> = { batter: d.batter, bowler: d.bowler, runsBat: d.runsBat, extras: d.extras, extraType: d.extraType.replace('_', ' '), wicket: d.wicket?.replace('_', ' ') ?? '' };
   return chosen.replace(/\{(\w+)\}/g, (_match, name: string) => String(fields[name]));
 }
+
+export async function deliveryCommentary(delivery: Delivery, adapter: Pick<import('./ai.js').AiAdapter, 'generate'> = ai) {
+  const key = outcome(delivery);
+  const choices = templates[key];
+  const selection = await adapter.generate(`Choose wording for this delivery only. Facts: ${JSON.stringify(delivery)}. Choose exactly one template: ${JSON.stringify(choices)}. Names and statistics are rendered by code.`,
+    objectSchema({ template: { type: 'string', enum: choices } }),
+    (v): v is { template: string } => !!v && typeof v === 'object' && Object.keys(v).join() === 'template' && validTemplate(key, (v as { template: unknown }).template), 1200);
+  return renderCommentary(delivery, selection?.template);
+}

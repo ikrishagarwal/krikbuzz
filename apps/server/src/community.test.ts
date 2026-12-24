@@ -18,6 +18,7 @@ import { ai } from './ai.js';
 import { vi } from 'vitest';
 const profile = { userId: 'fan', name: 'Trusted fan', role: 'fan' as const };
 test('chat authenticates, counts rejected attempts concurrently, and only persists approved text', async () => {
+  const approved = vi.spyOn(ai, 'generate').mockResolvedValue({ allowed: true });
   const postChat = vi.fn(async (_profile, text) => ({ id: '1', matchId: 'demo', userId: 'fan', name: 'Trusted fan', text, createdAt: '' }));
   const app = createApp({ auth: { getUser: async token => token === 'valid' ? 'fan' : null }, store: {
     ready: async () => {}, snapshot: async () => ({ match: initialMatch(), recentDeliveries: [], updatedAt: '' }), profile: async () => profile, postChat,
@@ -29,15 +30,15 @@ test('chat authenticates, counts rejected attempts concurrently, and only persis
     expect(results.map(r => r.statusCode)).toEqual([201, 422, 201, 422, 201, 429]);
     expect(results[5]!.headers['retry-after']).toBeDefined();
     expect(postChat).toHaveBeenCalledTimes(3); expect(postChat.mock.calls[0]![0]).toEqual(profile);
-  } finally { await app.close(); }
+  } finally { approved.mockRestore(); await app.close(); }
 });
-test('optional moderation rejects or falls back without changing the word-list decision', async () => {
+test('moderation rejects abuse and fails closed when providers are unavailable', async () => {
   const generate = vi.spyOn(ai, 'generate').mockResolvedValueOnce({ allowed: false }).mockResolvedValueOnce(null);
   const postChat = vi.fn(async (_profile, text) => ({ id: '1', matchId: 'demo', userId: 'fan', name: 'Trusted fan', text, createdAt: '' }));
   const app = createApp({ auth: { getUser: async () => 'fan' }, store: { ready: async () => {}, snapshot: async () => ({ match: initialMatch(), recentDeliveries: [], updatedAt: '' }), profile: async () => profile, postChat } });
   try {
     const send = () => app.inject({ method: 'POST', url: '/api/matches/demo/chat', headers: { authorization: 'Bearer valid' }, payload: { text: 'hello' } });
     expect((await send()).statusCode).toBe(422); expect(postChat).not.toHaveBeenCalled();
-    expect((await send()).statusCode).toBe(201);
+    expect((await send()).statusCode).toBe(503); expect(postChat).not.toHaveBeenCalled();
   } finally { generate.mockRestore(); await app.close(); }
 });

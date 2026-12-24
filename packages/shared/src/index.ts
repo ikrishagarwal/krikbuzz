@@ -112,7 +112,7 @@ export interface ChatMessage { id: string; matchId: string; userId: string; name
 export interface Commentary { id: string; matchId: string; loopId: number; seq: number; innings: number; text: string }
 export type SupplementaryEvent = { type: 'chat'; message: ChatMessage } | { type: 'commentary'; commentary: Commentary } | { type: 'summary'; summary: InningsSummary };
 
-export interface AskAnswer { text: string; status: 'answered' | 'unsupported' | 'clarification'; loopId: number; seq: number; innings: number }
+export interface AskAnswer { answer: string; text: string; status: 'answered' | 'unsupported' | 'clarification'; loopId: number; seq: number; innings: number }
 
 export interface InningsSummary {
   id: string; matchId: string; loopId: number; innings: number;

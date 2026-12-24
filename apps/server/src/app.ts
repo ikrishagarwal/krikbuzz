@@ -131,7 +131,9 @@ export function createApp(options: { store?: MatchStore; staticRoot?: string; au
     if (retry) return reply.header('Retry-After', retry).code(429).send({ message: 'Please wait before posting again.' });
     const text = plainText((request.body as { text?: unknown } | null)?.text, 500);
     if (!text || !wordListAllows(text)) return reply.code(422).send({ message: 'Use 1–500 characters without prohibited language.' });
-    if (!await moderate(text)) return reply.code(422).send({ message: 'This message was not approved.' });
+    const moderation = await moderate(text);
+    if (moderation === 'unavailable') return reply.code(503).send({ message: 'Moderation unavailable. Your message has not been posted.' });
+    if (moderation === 'rejected') return reply.code(422).send({ message: 'This message was not approved.' });
     if (!options.store?.postChat) return reply.code(503).send({ message: 'Chat unavailable' });
     return reply.code(201).send(await options.store.postChat(profile, text));
   });

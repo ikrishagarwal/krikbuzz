@@ -25,3 +25,15 @@ test('clarifies ambiguous names and includes shortened final over on innings cha
   expect((await answerQuestion('current score', next.state, [next.delivery])).innings).toBe(2);
   expect((await answerQuestion('How many wickets for Ashwin Balan in first innings?', next.state, [next.delivery])).text).toContain('1 wickets');
 });
+
+test('top scorer supports no-play, ties, explicit innings and whole-match scope', async () => {
+  const state = initialMatch();
+  expect((await answerQuestion('Who is the top scorer?', state, [])).answer).toContain('No batting');
+  state.scorecards[0].batters[0]!.runs = 12; state.scorecards[0].batters[0]!.balls = 5;
+  state.scorecards[0].batters[1]!.runs = 12; state.scorecards[0].batters[1]!.balls = 6;
+  const tied = await answerQuestion('highest scorer', state, []);
+  expect(tied.answer).toContain('Aarav Shah, Rohan Desai'); expect(tied.answer).toContain('12 runs');
+  state.innings = 2; state.scorecards[1].batters[0]!.runs = 20; state.scorecards[1].batters[0]!.balls = 8;
+  expect((await answerQuestion('top scorer in first innings', state, [])).answer).toContain('Aarav Shah');
+  expect((await answerQuestion('top scorer across both innings', state, [])).answer).toContain('Aditya Raman');
+});

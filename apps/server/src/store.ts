@@ -4,7 +4,7 @@ import type { InningsScore, InningsSummary } from '@krikbuzz/shared';
 import { answerQuestion } from './ask.js';
 import type { AskAnswer } from '@krikbuzz/shared';
 import { BackgroundQueue } from './ai.js';
-import { generateTemplates, outcome, renderCommentary, TEMPLATE_VERSION, validTemplate } from './commentary.js';
+import { deliveryCommentary, generateTemplates, renderCommentary, TEMPLATE_VERSION, validTemplate } from './commentary.js';
 import type { Commentary } from '@krikbuzz/shared';
 import type { ChatMessage, SupplementaryEvent } from '@krikbuzz/shared';
 import type { Pool, PoolClient } from 'pg';
@@ -45,17 +45,22 @@ export class PostgresMatchStore implements MatchStore {
       JOIN public.matches m ON m.id = s.match_id WHERE s.match_id = 'demo' AND s.loop_id = m.loop_id ORDER BY s.innings`);
     return result.rows;
   }
-  private async enrichSummary(loopId: number, innings: number, score: InningsScore) {
+  private async enrichSummary(loopId: number, innings: number, score: InningsScore, fallback = false) {
     const existing = await this.pool.query("SELECT 1 FROM public.innings_summaries WHERE match_id = 'demo' AND loop_id = $1 AND innings = $2", [loopId, innings]);
     if (existing.rowCount) return;
-    const summary = await buildSummary(loopId, innings, score);
+    const summary = await buildSummary(loopId, innings, score, (fallback || process.env.AI_ENRICHMENT_ENABLED === 'false') ? { generate: async () => null } : undefined);
     const result = await this.pool.query(`INSERT INTO public.innings_summaries (match_id, loop_id, innings, facts, text, highlights)
-      SELECT 'demo', $1, $2, $3, $4, $5 FROM public.matches WHERE id = 'demo' AND loop_id - 1 <= $1
+      VALUES ('demo', $1, $2, $3, $4, $5)
       ON CONFLICT DO NOTHING RETURNING innings`, [loopId, innings, JSON.stringify(summary.facts), summary.text, JSON.stringify(summary.highlights)]);
     if (result.rowCount) this.publishSupplementary({ type: 'summary', summary });
   }
   private background = new BackgroundQueue();
-  flushBackground() { return this.background.flush(); }
+  private fallbacks = new Set<Promise<void>>();
+  async flushBackground() { await this.background.flush(); await Promise.all(this.fallbacks); }
+  private persistFallback(task: Promise<void>) {
+    const pending = task.catch(() => console.warn('Fallback persistence failed; restart recovery will retry.')).finally(() => this.fallbacks.delete(pending));
+    this.fallbacks.add(pending);
+  }
   async warmTemplates() {
     const cached = await this.pool.query('SELECT outcome, template FROM public.commentary_templates WHERE version = $1', [TEMPLATE_VERSION]);
     if (cached.rows.length === 5 && cached.rows.every(row => validTemplate(row.outcome, row.template))) return;
@@ -71,33 +76,22 @@ export class PostgresMatchStore implements MatchStore {
       WHERE b.match_id = 'demo' AND b.loop_id = m.loop_id AND b.commentary IS NOT NULL ORDER BY b.seq DESC LIMIT 50`);
     return result.rows.reverse();
   }
-  private async enrichCommentary(delivery: Delivery) {
-    const result = await this.pool.query('SELECT template FROM public.commentary_templates WHERE version = $1 AND outcome = $2', [TEMPLATE_VERSION, outcome(delivery)]);
-    const text = renderCommentary(delivery, result.rows[0]?.template);
+  private async enrichCommentary(delivery: Delivery, fallback = false) {
+    const text = (fallback || process.env.AI_ENRICHMENT_ENABLED === 'false') ? renderCommentary(delivery) : await deliveryCommentary(delivery);
     const updated = await this.pool.query(`UPDATE public.balls SET commentary = $1 WHERE match_id = 'demo' AND seq = $2 AND commentary IS NULL RETURNING seq`, [text, delivery.seq]);
     if (updated.rowCount) this.publishSupplementary({ type: 'commentary', commentary: { id: `demo:${delivery.seq}`, matchId: 'demo', loopId: delivery.loopId, seq: delivery.seq, innings: delivery.innings, text } });
   }
   async recoverEnrichment() {
     const missing = await this.pool.query("SELECT delivery FROM public.balls WHERE match_id = 'demo' AND commentary IS NULL ORDER BY seq");
-    for (const row of missing.rows) await this.enrichCommentary(row.delivery);
+    for (const row of missing.rows) await this.enrichCommentary(row.delivery, true);
     const completed = await this.pool.query("SELECT loop_id, innings, final_scorecard FROM public.balls WHERE match_id = 'demo' AND final_scorecard IS NOT NULL ORDER BY seq");
-    for (const row of completed.rows) await this.enrichSummary(row.loop_id, row.innings, row.final_scorecard);
-    // Upgrade recovery for deliveries written before final_scorecard existed.
-    const history = await this.pool.query("SELECT loop_id, delivery FROM public.balls WHERE match_id = 'demo' ORDER BY seq");
-    let replay: MatchState | undefined;
-    for (const row of history.rows) {
-      const ball = row.delivery as Delivery;
-      if (!replay || replay.loopId !== ball.loopId) replay = initialMatch(ball.seq - 1, ball.loopId);
-      const next = applyDelivery(replay, ball); replay = next.state;
-      if (replay.innings !== ball.innings || replay.status === 'completed') await this.enrichSummary(ball.loopId, ball.innings, replay.scorecards[ball.innings - 1]!);
-    }
+    for (const row of completed.rows) await this.enrichSummary(row.loop_id, row.innings, row.final_scorecard, true);
     const snapshot = await this.snapshot();
     if (snapshot.match.innings === 2) await this.enrichSummary(snapshot.match.loopId, 1, snapshot.match.scorecards[0]);
     if (snapshot.match.status === 'completed') await this.enrichSummary(snapshot.match.loopId, 2, snapshot.match.scorecards[1]);
   }
   startEnrichment() {
     this.background.enqueue(() => this.recoverEnrichment());
-    this.background.enqueue(() => this.warmTemplates());
   }
   private supplementary = new Set<(event: SupplementaryEvent) => void>();
   subscribeSupplementary(listener: (event: SupplementaryEvent) => void) {
@@ -240,10 +234,14 @@ export class PostgresMatchStore implements MatchStore {
       for (const listener of this.listeners) {
         try { listener(delivery); } catch { /* A subscriber cannot roll back a committed ball. */ }
       }
-      this.background.enqueue(async () => {
+      const queued = this.background.enqueue(async () => {
         await this.enrichCommentary(delivery);
         if (inningsEnded) await this.enrichSummary(delivery.loopId, delivery.innings, state.scorecards[delivery.innings - 1]!);
       });
+      if (!queued) {
+        this.persistFallback(this.enrichCommentary(delivery, true));
+        if (inningsEnded) this.persistFallback(this.enrichSummary(delivery.loopId, delivery.innings, state.scorecards[delivery.innings - 1]!, true));
+      }
       return delivery;
     } catch (error) {
       await client.query('ROLLBACK');

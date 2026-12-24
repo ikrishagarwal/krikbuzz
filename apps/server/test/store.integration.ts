@@ -383,7 +383,7 @@ describe('chat, grounded Ask, commentary, and summaries', () => {
       await expect(client.query("INSERT INTO public.chat_messages (match_id, user_id, name, text) VALUES ('demo', $1, 'x', 'x')", [user])).rejects.toThrow('permission denied');
     } finally { await client.query('ROLLBACK'); client.release(); }
   });
-  test('cached commentary is reused, existing entries survive recovery, and events follow the ball', async () => {
+  test('per-delivery commentary falls back, existing entries survive recovery, and events follow the ball', async () => {
     const { templates, TEMPLATE_VERSION } = await import('../src/commentary.js');
     for (const [key, choices] of Object.entries(templates)) await pool.query(`INSERT INTO public.commentary_templates VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`, [TEMPLATE_VERSION, key, choices[1]]);
     const events: string[] = [];
@@ -392,7 +392,7 @@ describe('chat, grounded Ask, commentary, and summaries', () => {
     try {
       const delivery = (await store.simulate(dot))!; await store.flushBackground();
       expect(events).toEqual(['ball', 'commentary']);
-      expect((await store.commentary())[0]!.text).toContain('keeps');
+      expect((await store.commentary())[0]!.text).toContain('no runs');
       await pool.query("UPDATE public.balls SET commentary = 'Existing commentary' WHERE seq = $1", [delivery.seq]);
       await store.recoverEnrichment();
       expect((await store.commentary())[0]!.text).toBe('Existing commentary');
