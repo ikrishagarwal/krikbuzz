@@ -1,4 +1,5 @@
 import { beforeCommit, publication, metrics } from './metrics.js';
+import { PushService } from './push.js';
 import { buildSummary } from './summaries.js';
 import type { InningsScore, InningsSummary } from '@krikbuzz/shared';
 import { answerQuestion } from './ask.js';
@@ -13,6 +14,7 @@ import { predictionWindow, runsBucket, predictionPoints, type PredictionWindow, 
 import { advanceMatch, initialMatch, applyDelivery } from './engine.js';
 
 export interface MatchStore {
+  push?: PushService;
   summaries?(): Promise<InningsSummary[]>;
   ask?(question: string): Promise<AskAnswer>;
   commentary?(): Promise<Commentary[]>;
@@ -124,7 +126,8 @@ export class PostgresMatchStore implements MatchStore {
   private lastDeliveryAt = 0;
   private listeners = new Set<(delivery: Delivery) => void>();
   private pending: Promise<unknown> = Promise.resolve();
-  constructor(private readonly pool: Pool) {}
+  readonly push: PushService;
+  constructor(private readonly pool: Pool) { this.push = new PushService(pool); }
 
   subscribe(listener: (delivery: Delivery) => void) {
     this.listeners.add(listener);
@@ -212,6 +215,7 @@ export class PostgresMatchStore implements MatchStore {
       catch { throw Object.assign(new Error('Unsupported delivery input'), { statusCode: 422 }); }
       const { state, delivery } = next;
       await this.saveDelivery(client, delivery);
+      await this.push.enqueue(client, delivery);
       const inningsEnded = state.innings !== delivery.innings || state.status === 'completed';
       if (inningsEnded) await client.query("UPDATE public.balls SET final_scorecard = $1 WHERE match_id = 'demo' AND seq = $2", [JSON.stringify(state.scorecards[delivery.innings - 1]), delivery.seq]);
       await this.settlePredictions(client, state, delivery);

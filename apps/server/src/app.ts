@@ -57,6 +57,21 @@ export function createApp(options: { store?: MatchStore; staticRoot?: string; au
     return profile;
   }
   app.get('/api/me', async (request, reply) => { reply.header('Cache-Control', 'no-store'); return authenticate(request); });
+  app.get('/api/push/config', async () => ({ publicKey: options.store?.push?.publicKey ?? '' }));
+  app.post('/api/matches/demo/push-subscriptions', async (request, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    const profile = await authenticate(request);
+    if (!options.store?.push) return reply.code(503).send({ message: 'Push unavailable' });
+    return options.store.push.subscribe(profile.userId, request.body);
+  });
+  app.delete('/api/matches/demo/push-subscriptions', async (request, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    const profile = await authenticate(request);
+    if (!options.store?.push) return reply.code(503).send({ message: 'Push unavailable' });
+    const endpoint = (request.body as { endpoint?: unknown } | null)?.endpoint;
+    if (endpoint !== undefined && typeof endpoint !== 'string') return reply.code(422).send({ message: 'Invalid endpoint' });
+    return options.store.push.unsubscribe(profile.userId, endpoint as string | undefined);
+  });
   app.post('/api/matches/demo/simulate', async (request, reply) => {
     const profile = await authenticate(request);
     if (profile.role !== 'admin') return reply.code(403).send({ message: 'Admin access required' });

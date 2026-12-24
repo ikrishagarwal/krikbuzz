@@ -520,6 +520,28 @@ test('forward migration recalculates all nine settled buckets and preserves pend
   } finally { await client.query('ROLLBACK'); client.release(); }
 });
 
+test('wicket jobs commit atomically with the delivery and deduplicate retries', async () => {
+  const user='00000000-0000-0000-0000-000000000099';
+  await pool.query('INSERT INTO auth.users(id) VALUES($1)',[user]);
+  await pool.query(`INSERT INTO public.push_subscriptions(user_id,match_id,endpoint,subscription) VALUES($1,'demo','https://fcm.googleapis.com/fcm/send/test','{}')`,[user]);
+  await pool.query(`CREATE FUNCTION public.reject_wicket_update() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'wicket rollback test'; END $$`);
+  await pool.query('CREATE TRIGGER reject_wicket_update BEFORE UPDATE ON public.matches FOR EACH ROW EXECUTE FUNCTION public.reject_wicket_update()');
+  const input={runsBat:0,extras:0,extraType:'none',wicket:'caught'} as const;
+  try {
+    await expect(store.simulate(input)).rejects.toThrow('wicket rollback test');
+    expect((await pool.query('SELECT * FROM public.push_outbox')).rowCount).toBe(0);
+    expect((await pool.query('SELECT * FROM public.balls')).rowCount).toBe(0);
+  } finally {
+    await pool.query('DROP TRIGGER reject_wicket_update ON public.matches');
+    await pool.query('DROP FUNCTION public.reject_wicket_update()');
+  }
+  const ball=(await store.simulate(input))!;
+  expect((await pool.query('SELECT * FROM public.push_outbox')).rows[0].payload.tag).toBe('demo:1');
+  const client=await pool.connect();
+  try { await store.push.enqueue(client,ball); } finally {client.release();}
+  expect((await pool.query('SELECT * FROM public.push_outbox')).rowCount).toBe(1);
+});
+
 test('first-over predictions survive the completed-to-next-loop boundary and lock on its first delivery', async () => {
   const user='00000000-0000-0000-0000-000000000097';
   await pool.query('INSERT INTO auth.users(id) VALUES($1)',[user]);
