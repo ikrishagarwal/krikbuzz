@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from 'react';
+import { disablePush } from './Features';
 import type { AuthState } from './useAuth';
 
 export function Account({ auth }: { auth: AuthState }) {
@@ -25,6 +26,8 @@ export function Account({ auth }: { auth: AuthState }) {
     finally { setBusy(false); }
   }
   async function logout() {
+    try { if (auth.session && 'PushManager' in window && await (await navigator.serviceWorker.getRegistration())?.pushManager.getSubscription()) await disablePush(auth.session.access_token); }
+    catch (error) { setMessage(error instanceof Error ? error.message : 'Could not disable notifications.'); return; }
     const result = await auth.client?.auth.signOut();
     setMessage(result?.error?.message ?? 'Signed out.');
   }
