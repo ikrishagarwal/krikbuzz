@@ -4,6 +4,22 @@ A real-time match centre for a looping, fictional T20 `demo` match. React, Vite,
 
 **Live link:** https://krikbuzz-live-lh6j.onrender.com/ · [Architecture](ARCHITECTURE.md)
 
+## Screenshots
+
+### Live Match Centre & Scorecard
+![Live Match Centre and Scorecard](assets/screenshots/desktop-scorecard.png)
+
+### Ground Feed, Live Commentary, Chat & Ask AI
+![Ground Feed and Ask AI](assets/screenshots/desktop-ground-feed.png)
+
+### Predictions & Leaderboard
+![Predictions and Leaderboard](assets/screenshots/desktop-predictions.png)
+
+### Night Mode & Mobile View
+| Night Mode (Desktop) | Mobile Match Centre |
+| --- | --- |
+| ![Night Mode Desktop](assets/screenshots/desktop-dark-mode.png) | ![Mobile Match Centre](assets/screenshots/mobile-match-centre.png) |
+
 ## Setup
 
 Needs Node.js 24, npm and Docker.
