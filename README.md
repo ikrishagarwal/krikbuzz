@@ -2,6 +2,8 @@
 
 A deterministic cricket demo. React, Vite, TypeScript, Fastify, and Supabase Postgres share one public domain.
 
+For hands-on setup and acceptance checks, follow [Manual testing](MANUAL_TESTING.md).
+
 ## Development
 
 Use Node.js 24 (`nvm use`) and install dependencies with `npm ci`.
@@ -82,8 +84,7 @@ flowchart LR
 
 The database gates deliveries at 2.5-second intervals across producers. Missed
 time is not fast-forwarded after a restart. A completed match stays visible until
-the next delivery begins a new loop; global `seq` never resets. Retain the current
-and previous loop's deliveries to bound storage. Each snapshot reads state and
+the next delivery begins a new loop; global `seq` never resets. Retain all deliveries across loops, indexed by match and global sequence. History deleted by older releases cannot be reconstructed; a cursor before the earliest retained delivery requires a fresh snapshot. Each snapshot reads state and
 recent deliveries in one database statement.
 
 The fictional T20 demo supports bat runs, wides, no-balls, byes, leg-byes, striker
@@ -96,7 +97,10 @@ overs are outside this simulator's model. A tie is displayed as a tie.
 
 | Endpoint | Behavior |
 | --- | --- |
-| `GET /api/health` | Process health, independent of the database |
+| `GET /api/health` | Exactly `{ "status": "ok" }`, independent of the database |
+| `POST /api/auth/signup`, `POST /api/auth/login` | Supabase credentials; returns token, user with stored role, refresh token and expiry |
+| `GET /api/matches` | `{matches:[demoSnapshot.match]}` |
+| `GET /api/matches/:id/balls?since=<seq>` | `{balls:[...]}` in ascending sequence; 422 invalid/unavailable cursor, 404 unknown match |
 | `GET /api/ready` | 200 for a seeded database; otherwise 503 |
 | `GET /api/matches/demo` | Uncached match state, last 12 deliveries, and update time |
 
@@ -105,7 +109,7 @@ Set `SIMULATOR_ENABLED=false` to pause automatic deliveries; admin simulation re
 `/ws?matchId=demo&since=<seq>` subscribes before querying retained history. It sends
 ordered `ball` events, deduplicates buffered events, and then sends `ready` with the
 current sequence. Invalid/missing query parameters return HTTP 400. Expired/ahead
-cursors and replay buffers exceeding 4096 deliveries receive `resync_required`.
+cursors receive `resync_required`. Replay reads 500-delivery database pages to a high-water mark. The bounded 4096-event live buffer recovers overflow from persisted history; large histories do not force snapshots. Ball events contain top-level `seq` and the compatibility `delivery` object.
 Heartbeats run every 15 seconds; clients missing pong are disconnected on the next
 check. Queued socket output above 256 KiB disconnects slow clients. Disconnects
 remove listeners and buffers. Fan-out is confined to one backend process: deploy
@@ -115,7 +119,7 @@ The browser bootstraps from REST, applies the shared scoring reducer, and advanc
 its cursor only for `ball` events. Duplicates are ignored. Sequence gaps, mismatched
 scores, and resync controls trigger a fresh snapshot. Disconnections keep the last
 score visible; recovery uses exponential backoff with jitter (up to about 37.5 seconds),
-REST recovery and a new socket. There is no continuous match polling. The
+replay from the last applied cursor on a new socket. A fresh snapshot is fetched only at first startup or after unavailable cursors/failed state validation. Snapshot, cursor, and received timestamp are saved atomically in IndexedDB. There is no continuous match polling. The
 `prediction_window` and `leaderboard` events are typed invalidations containing loop
 and sequence identifiers, never cursor advancement; the browser refetches their REST
 resources, including after `ready`.
@@ -132,7 +136,7 @@ project. Complete local checks and record the exact release commit first. The
 approved plan requires explicit deployment approval; pushing to an auto-deploy
 branch counts as deployment. After approval, use the existing commands in
 `render.yaml`: `npm ci --include=dev && npm run build`, then
-`npm run db:migrate && npm start`. No new migration is required for Day 4.
+`npm run db:migrate && npm start`. Apply all forward migrations 001–008 before starting this release.
 
 The backend serves `apps/web/dist` on the same domain as `/api`. Render selects
 the port through `PORT`. For a local production preview, run `npm run build`, then
@@ -174,8 +178,7 @@ against full Supabase; that file is only the PostgreSQL-only test compatibility 
 
 `supabase/config.jsonc` disables CLI application migrations and seeding. The existing
 npm migration runner is authoritative. Local email signup requires no confirmation.
-Hosted projects keep their own confirmation rules; the UI asks users to check their
-email when signup returns no session. Configure the hosted Site URL/redirect allowlist
+Configure immediate-token signup only in the hosted demo project. Signup without a session returns a configuration failure; it is not a successful sign-in. Configure the hosted Site URL/redirect allowlist
 for the public app origin. Stop with `npm run supabase:stop`; do not delete volumes.
 To return to isolated Postgres tests, stop Supabase and `docker compose up -d --wait`.
 
@@ -205,22 +208,21 @@ real Auth check. Public deployment still requires account access and live checks
 | Endpoint | Access and behavior |
 | --- | --- |
 | `GET /api/matches/demo/prediction-window` | Public, current next-over window |
-| `POST /api/matches/demo/predictions` | Authenticated, `{loopId, innings, over, bucket}`; 201 on creation |
+| `POST /api/matches/demo/predictions` | Authenticated, `{innings, over, bucket}`; optional validated `loopId`; 201 on creation |
 | `GET /api/matches/demo/predictions/me` | Authenticated, own current-loop choices/results |
 | `GET /api/matches/demo/leaderboard` | Public, current-loop top ten |
 
-Buckets are `0-5`, `6-10`, and `11+`; correct choices earn one point. Runs include
-all extras. Over 2 is offered during over 1 (including the initial pre-delivery
-screen). At each over boundary, the window for that over remains open until its
+Buckets are `0-5`, `6-10`, and `11+`; an exact choice earns 10 points, either adjacent bucket earns 3, and the remaining bucket earns 0. Runs include
+all extras. Over 1 is offered before each innings begins. Once any delivery starts it, over 2 is offered. At each over boundary, the window for that over remains open until its
 first delivery, even a wide or no-ball; then the following over is offered. No
-window is offered past the innings' maximum overs or after match completion.
+window is offered past the innings' maximum overs. While a completed match remains visible, over 1 of the upcoming loop is available before its first delivery.
 
 Submission and delivery advancement lock the same match row. A stale window or
 duplicate returns 409; malformed input returns 422. Direct client prediction writes
 are denied by database grants and RLS. Settlement occurs inside the delivery
 transaction, updates only pending choices, and includes shortened final overs.
 Unstarted future overs are voided. Awards and top-ten rankings are isolated by
-loop; current and previous loops are retained with delivery history. Ties use
+loop; all loops are retained with delivery history. Ties use
 case-sensitive display-name ordering (`COLLATE "C"`), then user UUID.
 
 ## Release verification
@@ -250,7 +252,7 @@ Opt-in checks are separate from CI:
 # authenticated chat and grounded Ask. Load local environment variables first.
 npm run test:auth
 
-# Independent provider template/moderation checks; loads server-only .env keys.
+# Independent live commentary/summary/Ask/moderation checks; loads server-only .env keys.
 # Optional: LIVE_AI_PROVIDER=gemini or LIVE_AI_PROVIDER=groq.
 npm run test:providers
 
@@ -275,7 +277,7 @@ latency. The observer is a 51st socket. Neither hosted check is run without opt-
 
 ## Chat and grounded AI
 
-Apply migrations **004–006** with `npm run db:migrate` before starting the server.
+Apply all forward-only migrations **001–008** with `npm run db:migrate` before starting the server.
 Render already runs this runner before startup. Authentication remains the existing
 Supabase login; `/api/config` continues to expose only the two public Auth values.
 
@@ -285,8 +287,7 @@ and `GET /summaries`. `POST /chat` accepts `{ "text": "A fine opening spell" }` 
 Supabase Bearer token. Chat takes identity from the authenticated profile. Only approved
 messages are stored or broadcast. Chat is independent of match loops, retains at most
 500 messages, and returns the most recent 50. Messages are Unicode-normalized and
-checked against the server word list before optional provider moderation. Moderation
-has a combined 1.5-second deadline and falls back to the word-list result.
+checked against the server word list before provider moderation. Moderation has a combined 1.5-second deadline: approved messages persist, abuse returns 422, and provider unavailability returns 503 without posting. Drafts survive failures and offline reloads in tab session storage.
 
 The single backend process uses rolling in-memory limits: five chat posting attempts
 per ten seconds and ten Ask attempts per minute per user, including rejected input.
@@ -295,11 +296,11 @@ is intended for the approved one-process Render deployment.
 
 Optional backend-only variables are `GEMINI_API_KEY`, `GEMINI_MODEL` (default
 `gemini-3.5-flash-lite`), `GROQ_API_KEY`, and `GROQ_MODEL` (default
-`openai/gpt-oss-20b`). Leave both keys empty for fully functional deterministic behavior.
+`openai/gpt-oss-20b`). Empty keys retain deterministic commentary/summaries and supported deterministic Ask intents; chat requires live moderation and returns 503 without a provider.
 Before enabling a key, check that account’s actual quota and model access in
 [Google AI Studio](https://aistudio.google.com/) or [Groq Console](https://console.groq.com/).
 Free-tier quotas vary by account; no paid plan or automatic upgrade is required.
-After configuring keys, explicitly check live moderation and template generation;
+After configuring keys, explicitly check live commentary, summaries, Ask classification, and moderation;
 mocked adapter tests do not establish live account access.
 
 Generation tries Gemini, then Groq, with one combined six-second deadline, no retries,
@@ -309,15 +310,13 @@ The background queue holds at most 64 waiting jobs. Logs include only provider a
 failure category, never credentials, chat text, or questions. HTTP response bodies
 are capped at 32 KiB and structured output is validated locally.
 
-Providers select from a finite presentation grammar in batches, persisted in
-`commentary_templates` by version and delivery outcome. This deliberately limits
+Each delivery requests a validated wording choice using only its own delivery facts, with a 1.2-second budget. This deliberately limits
 wording so invented statistics, player names, and unknown placeholders cannot enter
 commentary. Code fills the facts and persists rendered text in `balls.commentary`.
 Work runs after committed delivery publication, outside the scoring transaction and
-queue. Startup recovers missing entries without replacing existing text. No keys means
-the deterministic template is used. Cached templates are reused across loops.
+queue. Startup recovers missing entries deterministically without replacing existing text or republishing existing entries. Timeout, invalid output, unavailable providers, or queue saturation persist a deterministic fallback. Legacy template tables remain for migration compatibility.
 
-Ask supports the current score, named batter runs, named bowler wickets, and totals
+Ask returns `answer` with `text` as a compatibility alias. It supports the current score, tied top scorers (current innings, explicit innings, or whole match), named batter runs, named bowler wickets, and totals
 for the last one to three completed overs. It defaults to the current innings and
 three overs; specify “first innings” or “second innings” to change innings. A final
 shortened over counts when an innings ends. Extras are included in over and team
@@ -328,15 +327,14 @@ Unsupported questions are refused. SQL is never generated.
 
 Innings completion persists a final scorecard alongside its delivery. Idempotent
 summaries store computed facts, text, and highlights under `(match, loop, innings)`.
-Startup also reconstructs older retained innings from persisted deliveries when
-upgrading. Summaries retain the current and previous loops; direct client writes are
+AI chooses wording and exactly three distinct supported highlight references; names and numbers render in code. Missing summaries recover from persisted final scorecards; older pruned final scorecards cannot be reconstructed. Summaries retain all loops; direct client writes are
 denied. Commentary and summaries are served for the current loop. Supplementary
 WebSocket events carry stable resource identities and never advance the ball cursor.
 The UI refreshes public supplementary resources after WebSocket `ready`, merges by
 identity, and rejects stale-loop commentary and summaries. Chat and Ask preserve typed
 input after failures; all text is rendered through React as plain text.
 
-## Deployment limits and deferred work
+## Deployment limits
 
 Deploy one backend instance: publication queues, connection fan-out, provider
 concurrency/cooldowns, and per-user limiters are in memory. Counter state resets on
@@ -344,6 +342,35 @@ restart; a process restart recovers persisted match/resources through REST and r
 Multiple backend replicas require shared events and limits before they are supported.
 Free Render services can sleep and cold-start: keep the last score visible and allow
 the reconnect backoff to recover. Database storage and summaries remain persisted.
-Provider availability never gates scoring; empty keys use deterministic output.
+Provider availability never gates scoring; empty keys use deterministic enrichment and unavailable moderation fails closed.
 
-Offline scorecards, voice Ask, push notifications, and Redis remain deferred.
+Offline scorecards, push notifications, and voice Ask are implemented. Redis and multiple backend instances are excluded from this release.
+
+## Offline, push, and voice
+
+The installable PWA uses one `injectManifest` service worker, a manifest and 192/512 px icons. It precaches the shell and versioned assets only; API responses and tokens are never cached by the worker. Offline reload shows the saved public scorecard with its received time, or an explicit empty state. Network writes are disabled offline; drafts remain editable after reconnect and are never automatically submitted. Reconnection replays the saved cursor. A new worker displays an explicit update/reload button.
+
+Enable wicket notifications using the account's explicit button. Permission is requested only on that gesture; unsupported and denied states are shown. Configure `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, and `VAPID_SUBJECT` server-side. `GET /api/push/config` exposes only the public key. Authenticated `POST`/`DELETE /api/matches/demo/push-subscriptions` create/remove owned subscriptions; logout removes notifications before ending an enabled browser session. Destinations are restricted to public HTTPS browser push providers (FCM, Mozilla, Windows, Apple) to prevent server-side request forgery. Wicket outbox rows are inserted in the scoring transaction; a separate worker sends, expires jobs after ten minutes, removes 404/410 destinations, and retries with bounded backoff. Stable `demo:seq` notification tags coalesce retry duplicates. Clicking focuses or opens the match. Real push needs HTTPS and a supported browser; iOS may require installation to the home screen.
+
+Voice Ask feature-detects standard or prefixed speech recognition and explains the browser's possible external audio service before activation. Start/stop controls show listening, denial and error states; navigation cancels recording. A final transcript populates the editable question, and the user presses Ask to submit. Typed Ask stays available. Offline voice is not promised. See [MDN SpeechRecognition](https://developer.mozilla.org/en-US/docs/Web/API/SpeechRecognition), [MDN Push API](https://developer.mozilla.org/en-US/docs/Web/API/Push_API), and [Vite PWA injectManifest](https://vite-pwa-org.netlify.app/guide/inject-manifest).
+
+## Requirement-to-test release checklist
+
+| Requirement | Automated evidence | Separate release gate |
+| --- | --- | --- |
+| M1 auth/roles and exact API contracts | `auth-contract`, `auth`, `contract` unit tests; browser account journey | `test:auth` against actual local Supabase; hosted auth with the demo confirmation setting |
+| M2/M3 persisted scoring and replay | shared engine/reducer tests; integration 5100 deliveries over multiple loops, 500-ball pages, restart; publication-during-replay and overflow tests | Hosted awake-service check; sleep/outage gaps remain visible |
+| M3 latency and reconnect | Integration 50 clients / 30 deliveries / ten reconnects; 1450 active-client samples | `ACK_PROBE=true npm run test:hosted-realtime`; every active sample under one second |
+| M4 predictions | All nine scores and forward-migration recalculation; first windows, illegal starts, races, duplicate/partial/chase settlement | Hosted natural settlement |
+| M5 moderation | Explicit 422/503/approved outcomes, limits, draft retention | Live abuse beyond profanity via `test:providers` |
+| M6/G2 grounded AI | Top-scorer ties/no-play/innings, malicious prompts, one-snapshot answers, finite wording, exactly three distinct supported summary highlights | `test:providers` must pass all four live paths; fallbacks alone do not establish AI compliance |
+| M7 product quality | Desktop/mobile, axe, keyboard, reduced motion and viewport reflow browser tests | Actual zoom and screen-reader checks are manual |
+| Offline PWA | `test:pwa`: real service worker, manifest, offline reload, saved cursor catch-up, duplicate recovery and no cached API responses | Physical browser installation and update UX |
+| Push | Destination/ownership validation, atomic outbox, expiry/removal/retry tests | Real device permission, wicket delivery and click; VAPID configuration required |
+| Voice | Simulated success, stop, denial, draft preservation and navigation cancellation | Real microphone and browser recognition service checks |
+
+Run `npm run typecheck`, `npm test`, `npm run test:integration`, `npm run build`, `npm run test:browser`, and `npm run test:pwa`. CI runs these with PostgreSQL 17 and Chromium. Provider/Auth/hosted checks are opt-in and must be recorded separately. Configure only the demo project for immediate-token signup; missing signup sessions are configuration failures, not successful token responses. Free Render sleep remains an accepted availability exception ([limits](https://render.com/docs/free)). See [RELEASE.md](RELEASE.md) for migration, backup, rollback and deployment gates and [VERIFICATION.md](VERIFICATION.md) for local evidence and pending checks.
+
+Enable `ACK_PROBE_ENABLED=true` on the single backend and `ACK_PROBE=true` on the hosted probe to collect server monotonic timing from immediately before commit through active-client acknowledgement. Replay acknowledgements are excluded. `/api/diagnostics/realtime` exists only while opted in and exposes numeric cadence, publication, recovery, disconnect and acknowledgement measurements. Arrival spread and replay timing are different measurements. Database failures and hosting sleep can delay deliveries; these cannot be represented as uninterrupted service.
+
+Rollback controls: build with `VITE_BONUS_FEATURES=false` to hide voice and push controls while retaining the PWA updater. Set `PUSH_ENABLED=false` to stop new push jobs and delivery, and `AI_ENRICHMENT_ENABLED=false` for deterministic commentary/summaries. Moderation still requires a working provider and retains its explicit 503 failure behavior. These controls preserve the forward scoring and replay schema.
