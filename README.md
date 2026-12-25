@@ -287,7 +287,13 @@ and `GET /summaries`. `POST /chat` accepts `{ "text": "A fine opening spell" }` 
 Supabase Bearer token. Chat takes identity from the authenticated profile. Only approved
 messages are stored or broadcast. Chat is independent of match loops, retains at most
 500 messages, and returns the most recent 50. Messages are Unicode-normalized and
-checked against the server word list before provider moderation. Moderation has a combined 1.5-second deadline: approved messages persist, abuse returns 422, and provider unavailability returns 503 without posting. Drafts survive failures and offline reloads in tab session storage.
+checked against the server word list before provider moderation. Moderation has its own
+adapter with capacity for two concurrent provider requests, independent of commentary,
+summaries and Ask. Its combined deadline is four seconds. When both providers are eligible,
+Gemini gets up to two seconds and Groq gets the remaining time; a sole eligible provider
+gets the full budget. Approved messages persist, abuse returns 422, and provider
+unavailability returns 503 without posting. Drafts survive failures and offline reloads
+in tab session storage.
 
 The single backend process uses rolling in-memory limits: five chat posting attempts
 per ten seconds and ten Ask attempts per minute per user, including rejected input.
@@ -304,11 +310,14 @@ After configuring keys, explicitly check live commentary, summaries, Ask classif
 mocked adapter tests do not establish live account access.
 
 Generation tries Gemini, then Groq, with one combined six-second deadline, no retries,
-a global limit of two in-flight provider requests, and 429 cooldowns (at least one
-minute, respecting longer `Retry-After`). Busy requests fall back immediately.
-The background queue holds at most 64 waiting jobs. Logs include only provider and
-failure category, never credentials, chat text, or questions. HTTP response bodies
-are capped at 32 KiB and structured output is validated locally.
+a shared limit of two in-flight provider requests for commentary, summaries and Ask,
+and per-adapter 429 cooldowns (at least one minute, respecting longer `Retry-After`). Busy requests fall back immediately.
+The background queue holds at most 64 waiting jobs. Logs include only provider,
+workload (`background` or `moderation`) and
+failure or skip category (`busy`, `cooldown`, `missing_key`, `deadline_exhausted` for skips),
+never credentials, chat text, questions, or provider response bodies. Dedicated moderation
+capacity prevents local background contention; provider outages and account quotas
+can still cause 503 responses. HTTP response bodies are capped at 32 KiB and structured output is validated locally.
 
 Each delivery requests a validated wording choice using only its own delivery facts, with a 1.2-second budget. This deliberately limits
 wording so invented statistics, player names, and unknown placeholders cannot enter

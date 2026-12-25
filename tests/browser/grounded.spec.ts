@@ -55,7 +55,8 @@ test('supplementary events merge, reject stale loops, recover over REST, and nev
   await expect(page.getByRole('region', { name: 'Innings summaries' })).not.toContainText(summary.text);
 });
 
-test('signed-in chat and Ask preserve input on error and show grounded answers', async ({ page }) => {
+for (const chatStatus of [422, 503]) {
+test(`signed-in chat (${chatStatus}) and Ask preserve input on error and show grounded answers`, async ({ page }) => {
   let fail = true;
   await page.route('**/api/config', route => route.fulfill({ json: { supabaseUrl: 'http://127.0.0.1:54321', supabasePublishableKey: 'sb_publishable_local_test' } }));
   await page.route('**/auth/v1/**', route => route.fulfill({ json: route.request().url().includes('/token') ? { access_token: token, refresh_token: 'refresh', expires_in: 3600, token_type: 'bearer', user } : user }));
@@ -69,7 +70,7 @@ test('signed-in chat and Ask preserve input on error and show grounded answers',
   await page.route('**/api/matches/demo/chat', route => {
     if (route.request().method() === 'GET') return route.fulfill({ json: [] });
     expect(route.request().headers().authorization).toBe(`Bearer ${token}`);
-    return route.fulfill(fail ? { status: 422, json: { message: 'Message rejected.' } } : { status: 201, json: { id: '1', userId: user.id, name: 'Test fan', text: 'A fine opening spell' } });
+    return route.fulfill(fail ? { status: chatStatus, json: { message: chatStatus === 422 ? 'Message rejected.' : 'Moderation unavailable. Your message has not been posted.' } } : { status: 201, json: { id: '1', userId: user.id, name: 'Test fan', text: 'A fine opening spell' } });
   });
   await page.route('**/api/matches/demo/ask', route => {
     expect(route.request().postDataJSON()).toEqual({ question: 'What is the current score?' });
@@ -83,6 +84,9 @@ test('signed-in chat and Ask preserve input on error and show grounded answers',
   await expect(page.getByLabel('Your message')).toBeEnabled();
   await page.getByLabel('Your message').fill('A fine opening spell');
   await page.getByRole('button', { name: 'Post message', exact: true }).click();
+  await expect(page.getByRole('region', { name: 'Match chat' })).toContainText(chatStatus === 422 ? 'Message rejected.' : 'Moderation unavailable.');
+  await page.reload();
+  await expect(page.getByLabel('Your message')).toBeEnabled();
   await expect(page.getByLabel('Your message')).toHaveValue('A fine opening spell');
   await page.getByRole('button', { name: 'What is the current score?', exact: true }).click();
   await page.getByRole('button', { name: 'Ask', exact: true }).click();
@@ -95,6 +99,7 @@ test('signed-in chat and Ask preserve input on error and show grounded answers',
   await expect(page.getByLabel('Your message')).toHaveValue('');
   await expect(page.getByRole('region', { name: 'Match chat' })).toContainText('A fine opening spell');
 });
+}
 
 test('chat and summaries failures have separate retries while commentary stays visible', async ({ page }) => {
   let chatFailed = true;

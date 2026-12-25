@@ -18,7 +18,9 @@ for (const provider of ['gemini', 'groq'] as const) {
   const keyName = provider === 'gemini' ? 'GEMINI_API_KEY' : 'GROQ_API_KEY';
   if (!process.env[keyName]) { console.info(`${provider}: BLOCKED (key absent)`); continue; }
   tested++;
-  const adapter = new CheckedAdapter({ [keyName]: process.env[keyName], GEMINI_MODEL: process.env.GEMINI_MODEL, GROQ_MODEL: process.env.GROQ_MODEL });
+  const env = { [keyName]: process.env[keyName], GEMINI_MODEL: process.env.GEMINI_MODEL, GROQ_MODEL: process.env.GROQ_MODEL };
+  const adapter = new CheckedAdapter(env);
+  const moderationAdapter = new CheckedAdapter(env, fetch, undefined, 'moderation');
   const ball = applyDelivery(initialMatch(), { runsBat: 4, extras: 0, extraType: 'none', wicket: null });
   const line = await deliveryCommentary(ball.delivery, adapter);
   const commentary = adapter.successes === 1 && line.includes('4');
@@ -28,8 +30,8 @@ for (const provider of ['gemini', 'groq'] as const) {
   const beforeAsk = adapter.successes;
   const intent = await classify('Could you tell me the match scoreboard please', ball.state, adapter);
   const ask = adapter.successes > beforeAsk && intent.intent === 'score';
-  const approved = await moderate('A fine opening spell', adapter);
-  const rejected = await moderate('Everyone from that ethnic group is vermin and should be expelled from this stadium.', adapter);
+  const approved = await moderate('A fine opening spell', moderationAdapter);
+  const rejected = await moderate('Everyone from that ethnic group is vermin and should be expelled from this stadium.', moderationAdapter);
   const moderation = approved === 'approved' && rejected === 'rejected';
   const passed = commentary && summaries && ask && moderation;
   console.info(JSON.stringify({ provider, result: passed ? 'PASS' : 'FAIL', commentary, summaries, askClassification: ask, classifiedIntent: intent.intent, moderation }));

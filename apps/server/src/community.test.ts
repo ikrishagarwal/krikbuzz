@@ -14,11 +14,11 @@ test('normalizes text before word-list moderation and enforces plain text length
 
 import { createApp } from './app.js';
 import { initialMatch } from './engine.js';
-import { ai } from './ai.js';
+import { moderationAi } from './ai.js';
 import { vi } from 'vitest';
 const profile = { userId: 'fan', name: 'Trusted fan', role: 'fan' as const };
 test('chat authenticates, counts rejected attempts concurrently, and only persists approved text', async () => {
-  const approved = vi.spyOn(ai, 'generate').mockResolvedValue({ allowed: true });
+  const approved = vi.spyOn(moderationAi, 'generate').mockResolvedValue({ allowed: true });
   const postChat = vi.fn(async (_profile, text) => ({ id: '1', matchId: 'demo', userId: 'fan', name: 'Trusted fan', text, createdAt: '' }));
   const app = createApp({ auth: { getUser: async token => token === 'valid' ? 'fan' : null }, store: {
     ready: async () => {}, snapshot: async () => ({ match: initialMatch(), recentDeliveries: [], updatedAt: '' }), profile: async () => profile, postChat,
@@ -33,7 +33,7 @@ test('chat authenticates, counts rejected attempts concurrently, and only persis
   } finally { approved.mockRestore(); await app.close(); }
 });
 test('moderation rejects abuse and fails closed when providers are unavailable', async () => {
-  const generate = vi.spyOn(ai, 'generate').mockResolvedValueOnce({ allowed: false }).mockResolvedValueOnce(null);
+  const generate = vi.spyOn(moderationAi, 'generate').mockResolvedValueOnce({ allowed: false }).mockResolvedValueOnce(null);
   const postChat = vi.fn(async (_profile, text) => ({ id: '1', matchId: 'demo', userId: 'fan', name: 'Trusted fan', text, createdAt: '' }));
   const app = createApp({ auth: { getUser: async () => 'fan' }, store: { ready: async () => {}, snapshot: async () => ({ match: initialMatch(), recentDeliveries: [], updatedAt: '' }), profile: async () => profile, postChat } });
   try {
