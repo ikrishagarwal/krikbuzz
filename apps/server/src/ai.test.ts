@@ -1,7 +1,5 @@
 import { expect, test, vi } from 'vitest';
 import { AiAdapter, BackgroundQueue, objectSchema } from './ai.js';
-import { renderCommentary, validTemplate } from './commentary.js';
-import { advanceMatch, initialMatch } from './engine.js';
 const schema = objectSchema({ allowed: { type: 'boolean' } });
 const valid = (v: unknown): v is { allowed: boolean } => !!v && typeof (v as { allowed?: unknown }).allowed === 'boolean';
 function output(value: unknown) { return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(value) } }] })); }
@@ -29,13 +27,6 @@ test('invalid structured output falls back and background queue is bounded', asy
   for (let i = 0; i < 64; i++) expect(queue.enqueue(async () => {})).toBe(true);
   expect(queue.enqueue(async () => {})).toBe(false); release(); await queue.flush();
 });
-test('templates reject invented statistics and unsupported placeholders', () => {
-  expect(validTemplate('runs', '{batter} scores 100')).toBe(false);
-  expect(validTemplate('runs', '{unknown}')).toBe(false);
-  const { delivery } = advanceMatch(initialMatch());
-  expect(renderCommentary(delivery, '{unknown} 99')).not.toMatch(/unknown|99|\{/);
-});
-
 const moderationAdapter = (env: NodeJS.ProcessEnv, http: typeof fetch, log = vi.fn()) =>
   new AiAdapter(env, http, log, 'moderation');
 const geminiOutput = (value: unknown) => new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify(value) }] } }] }));
@@ -48,7 +39,7 @@ test('two occupied background slots cannot block the default moderation adapter'
   vi.resetModules();
   const isolated = await import('./ai.js');
   try {
-    const background = [isolated.ai.generate('commentary', schema, valid), isolated.ai.generate('summary', schema, valid)];
+    const background = [isolated.ai.generate('Ask classification', schema, valid), isolated.ai.generate('summary', schema, valid)];
     expect(http).toHaveBeenCalledTimes(2);
     http.mockResolvedValueOnce(geminiOutput({ allowed: true }));
     expect(await isolated.moderate('A fine opening spell')).toBe('approved');

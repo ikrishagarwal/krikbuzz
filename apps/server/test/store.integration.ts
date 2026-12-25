@@ -3,12 +3,13 @@ import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { WebSocket } from 'ws';
 import type { StreamEvent } from '@krikbuzz/shared';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest';
 import { migrate } from '../src/migrations.js';
 import { PostgresMatchStore } from '../src/store.js';
 import { initialMatch } from '../src/engine.js';
 import { metrics as realtimeMetrics } from '../src/metrics.js';
 import { createApp } from '../src/app.js';
+import { renderCommentary } from '../src/commentary.js';
 
 const connectionString = process.env.TEST_DATABASE_URL;
 if (!connectionString || new URL(connectionString).pathname !== '/krikbuzz_test') {
@@ -383,23 +384,42 @@ describe('chat, grounded Ask, commentary, and summaries', () => {
       await expect(client.query("INSERT INTO public.chat_messages (match_id, user_id, name, text) VALUES ('demo', $1, 'x', 'x')", [user])).rejects.toThrow('permission denied');
     } finally { await client.query('ROLLBACK'); client.release(); }
   });
-  test('per-delivery commentary falls back, existing entries survive recovery, and events follow the ball', async () => {
-    const { templates, TEMPLATE_VERSION } = await import('../src/commentary.js');
-    for (const [key, choices] of Object.entries(templates)) await pool.query(`INSERT INTO public.commentary_templates VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`, [TEMPLATE_VERSION, key, choices[1]]);
+  test('local commentary persists, existing entries survive recovery, and events follow the ball', async () => {
     const events: string[] = [];
     const stopBall = store.subscribe(() => events.push('ball'));
     const stopExtra = store.subscribeSupplementary(event => events.push(event.type));
     try {
       const delivery = (await store.simulate(dot))!; await store.flushBackground();
       expect(events).toEqual(['ball', 'commentary']);
-      expect((await store.commentary())[0]!.text).toContain('no runs');
+      expect((await store.commentary())[0]!.text).toBe(renderCommentary(delivery));
+      expect((await pool.query('SELECT commentary FROM public.balls WHERE seq = $1', [delivery.seq])).rows[0].commentary).toBe(renderCommentary(delivery));
       await pool.query("UPDATE public.balls SET commentary = 'Existing commentary' WHERE seq = $1", [delivery.seq]);
       await store.recoverEnrichment();
       expect((await store.commentary())[0]!.text).toBe('Existing commentary');
       await pool.query('UPDATE public.balls SET commentary = NULL');
       await new PostgresMatchStore(pool).recoverEnrichment();
       expect((await store.commentary())).toHaveLength(1);
+      expect((await store.commentary())[0]!.text).toBe(renderCommentary(delivery));
+      expect(events).toEqual(['ball', 'commentary']);
     } finally { stopBall(); stopExtra(); }
+  });
+  test('queue overflow and recovery use the same local commentary without provider calls', async () => {
+    const { ai } = await import('../src/ai.js');
+    const generate = vi.spyOn(ai, 'generate');
+    let release!: () => void;
+    try {
+      const normal = (await store.simulate(dot))!;
+      await store.flushBackground();
+      store['background'].enqueue(() => new Promise<void>(resolve => { release = resolve; }));
+      for (let i = 0; i < 64; i++) expect(store['background'].enqueue(async () => {})).toBe(true);
+      const overflow = (await store.simulate(dot))!;
+      await Promise.all(store['fallbacks']);
+      expect((await store.commentary()).map(line => line.text)).toEqual([renderCommentary(normal), renderCommentary(overflow)]);
+      await pool.query('UPDATE public.balls SET commentary = NULL WHERE seq = $1', [overflow.seq]);
+      await store.recoverEnrichment();
+      expect((await store.commentary()).map(line => line.text)).toEqual([renderCommentary(normal), renderCommentary(overflow)]);
+      expect(generate).not.toHaveBeenCalled();
+    } finally { release?.(); await store.flushBackground(); generate.mockRestore(); }
   });
   test('Ask snapshot includes extras and summaries are idempotent, recoverable, and retained across loops', async () => {
     await store.simulate({ ...dot, extraType: 'wide', extras: 1 });
@@ -440,34 +460,37 @@ describe('chat, grounded Ask, commentary, and summaries', () => {
   });
 });
 
-test('scoring progresses while background provider work hangs and Ask keeps its original snapshot', async () => {
+test('scoring and local commentary progress while Ask hangs and Ask keeps its original snapshot', async () => {
   const { ai } = await import('../src/ai.js');
-  const { vi } = await import('vitest');
-  await pool.query('DELETE FROM public.commentary_templates');
-  let release!: (value: null) => void;
-  let started!: () => void;
-  const waiting = new Promise<void>(resolve => { started = resolve; });
-  const generate = vi.spyOn(ai, 'generate').mockImplementationOnce(() => { started(); return new Promise<null>(resolve => { release = resolve; }); });
-  store['background'].enqueue(() => store.warmTemplates());
-  try {
-    await waiting;
-    const begin = performance.now();
-    await store.simulate({ runsBat: 4, extras: 0, extraType: 'none', wicket: null });
-    await store.simulate({ runsBat: 0, extras: 1, extraType: 'wide', wicket: null });
-    expect((await store.snapshot()).match.seq).toBe(2);
-    expect(performance.now() - begin).toBeLessThan(500);
-  } finally { release(null); await store.flushBackground(); generate.mockRestore(); }
+  await store.simulate({ runsBat: 4, extras: 0, extraType: 'none', wicket: null });
+  await store.simulate({ runsBat: 0, extras: 1, extraType: 'wide', wicket: null });
+  await store.flushBackground();
   let resolveIntent!: (value: { intent: string; player: string; overs: number; innings: number }) => void;
-  const startedAsk = new Promise<void>(resolve => {
-    vi.spyOn(ai, 'generate').mockImplementationOnce(() => { resolve(); return new Promise<{ intent: string; player: string; overs: number; innings: number }>(done => { resolveIntent = done; }); });
+  let started!: () => void;
+  const startedAsk = new Promise<void>(resolve => { started = resolve; });
+  const generate = vi.spyOn(ai, 'generate').mockImplementationOnce(() => {
+    started();
+    return new Promise(resolve => { resolveIntent = resolve; });
   });
+  const answer = store.ask('Please tell me the scoreboard');
   try {
-    const answer = store.ask('Please tell me the scoreboard');
     await startedAsk;
-    await store.simulate({ runsBat: 6, extras: 0, extraType: 'none', wicket: null });
+    const begin = performance.now();
+    const delivery = (await store.simulate({ runsBat: 6, extras: 0, extraType: 'none', wicket: null }))!;
+    await store.flushBackground();
+    expect((await store.snapshot()).match.seq).toBe(3);
+    expect((await store.commentary()).map(line => line.seq)).toEqual([1, 2, 3]);
+    expect((await store.commentary()).at(-1)!.text).toBe(renderCommentary(delivery));
+    expect(performance.now() - begin).toBeLessThan(500);
+    expect(generate).toHaveBeenCalledTimes(1);
     resolveIntent({ intent: 'score', player: '', overs: 3, innings: 1 });
     expect(await answer).toMatchObject({ loopId: 1, seq: 2, text: 'Innings 1: 5/0 in 0.1 overs, including 1 extras.' });
-  } finally { vi.restoreAllMocks(); await store.flushBackground(); }
+  } finally {
+    resolveIntent?.({ intent: 'score', player: '', overs: 3, innings: 1 });
+    await answer;
+    generate.mockRestore();
+    await store.flushBackground();
+  }
 });
 
 test('replays more than 4096 persisted deliveries across loops in pages of 500 after restart', async () => {
