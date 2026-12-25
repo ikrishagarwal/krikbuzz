@@ -1,4 +1,6 @@
+import { bonusEnabled } from './Features';
 import { useDraft } from './useDraft';
+import { VoiceAsk } from './VoiceAsk';
 import { useState, type FormEvent } from 'react';
 import type { AskAnswer, ChatMessage } from '@krikbuzz/shared';
 import type { AuthState } from './useAuth';
@@ -59,6 +61,7 @@ export function MatchConversation({ auth, match }: { auth: AuthState; match: Ret
         <h3>Ask the scorebook</h3><p className="muted">Answers from this match’s recorded play.</p>
         <div className="question-suggestions">{['What is the current score?', 'How many runs has Aarav Shah scored?', 'Last 3 completed overs?'].map(text => <button key={text} type="button" disabled={asking} onClick={() => setQuestion(text)}>{text}</button>)}</div>
         {!signedIn && <p className="muted">Sign in above to ask a question.</p>}
+        {bonusEnabled && <VoiceAsk onTranscript={setQuestion} disabled={!signedIn || asking} />}
         <form onSubmit={event => void submit(event, 'ask')}>
           <label htmlFor="match-question">Your question</label><input id="match-question" aria-invalid={!!askError} aria-describedby={askError ? 'ask-error' : undefined} maxLength={300} value={question} onChange={event => setQuestion(event.target.value)} disabled={!signedIn || asking} />
           <button disabled={!signedIn || asking || !question.trim()}>{asking ? 'Checking the scorebook…' : 'Ask'}</button>
