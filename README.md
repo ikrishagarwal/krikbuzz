@@ -67,9 +67,11 @@ flowchart LR
   Engine --> DB[(Atomic match / delivery / awards / final scorecard)]
   DB --> Events[Ordered post-commit publication]
   Events --> WS[WebSocket ball and resource events]
-  Events --> Queue[Bounded background AI queue]
-  Queue --> AI[Gemini then Groq then deterministic fallback]
-  AI --> Cache[(Versioned templates / persisted commentary and summaries)]
+  Events --> Queue[Bounded background queue]
+  Queue --> Local[Local commentary templates selected by delivery sequence]
+  Queue --> AI[Innings summaries: Gemini then Groq then deterministic fallback]
+  Local --> Cache[(Persisted commentary and summaries)]
+  AI --> Cache
   Role --> Chat[Moderation and persisted approved chat]
   Chat --> WS
   Role --> Ask[Intent classification and one consistent database snapshot]
@@ -252,7 +254,7 @@ Opt-in checks are separate from CI:
 # authenticated chat and grounded Ask. Load local environment variables first.
 npm run test:auth
 
-# Independent live commentary/summary/Ask/moderation checks; loads server-only .env keys.
+# Independent live summary/Ask/moderation checks; loads server-only .env keys.
 # Optional: LIVE_AI_PROVIDER=gemini or LIVE_AI_PROVIDER=groq.
 npm run test:providers
 
@@ -288,8 +290,7 @@ Supabase Bearer token. Chat takes identity from the authenticated profile. Only 
 messages are stored or broadcast. Chat is independent of match loops, retains at most
 500 messages, and returns the most recent 50. Messages are Unicode-normalized and
 checked against the server word list before provider moderation. Moderation has its own
-adapter with capacity for two concurrent provider requests, independent of commentary,
-summaries and Ask. Its combined deadline is four seconds. When both providers are eligible,
+adapter with capacity for two concurrent provider requests, independent of summaries and Ask. Its combined deadline is four seconds. When both providers are eligible,
 Gemini gets up to two seconds and Groq gets the remaining time; a sole eligible provider
 gets the full budget. Approved messages persist, abuse returns 422, and provider
 unavailability returns 503 without posting. Drafts survive failures and offline reloads
@@ -302,15 +303,15 @@ is intended for the approved one-process Render deployment.
 
 Optional backend-only variables are `GEMINI_API_KEY`, `GEMINI_MODEL` (default
 `gemini-3.5-flash-lite`), `GROQ_API_KEY`, and `GROQ_MODEL` (default
-`openai/gpt-oss-20b`). Empty keys retain deterministic commentary/summaries and supported deterministic Ask intents; chat requires live moderation and returns 503 without a provider.
+`openai/gpt-oss-20b`). Commentary always uses local templates. Empty keys retain deterministic summaries and supported deterministic Ask intents; chat requires live moderation and returns 503 without a provider.
 Before enabling a key, check that account’s actual quota and model access in
 [Google AI Studio](https://aistudio.google.com/) or [Groq Console](https://console.groq.com/).
 Free-tier quotas vary by account; no paid plan or automatic upgrade is required.
-After configuring keys, explicitly check live commentary, summaries, Ask classification, and moderation;
+After configuring keys, explicitly check live summaries, Ask classification, and moderation;
 mocked adapter tests do not establish live account access.
 
 Generation tries Gemini, then Groq, with one combined six-second deadline, no retries,
-a shared limit of two in-flight provider requests for commentary, summaries and Ask,
+a shared limit of two in-flight provider requests for summaries and Ask,
 and per-adapter 429 cooldowns (at least one minute, respecting longer `Retry-After`). Busy requests fall back immediately.
 The background queue holds at most 64 waiting jobs. Logs include only provider,
 workload (`background` or `moderation`) and
@@ -319,11 +320,16 @@ never credentials, chat text, questions, or provider response bodies. Dedicated 
 capacity prevents local background contention; provider outages and account quotas
 can still cause 503 responses. HTTP response bodies are capped at 32 KiB and structured output is validated locally.
 
-Each delivery requests a validated wording choice using only its own delivery facts, with a 1.2-second budget. This deliberately limits
-wording so invented statistics, player names, and unknown placeholders cannot enter
-commentary. Code fills the facts and persists rendered text in `balls.commentary`.
-Work runs after committed delivery publication, outside the scoring transaction and
-queue. Startup recovers missing entries deterministically without replacing existing text or republishing existing entries. Timeout, invalid output, unavailable providers, or queue saturation persist a deterministic fallback. Legacy template tables remain for migration compatibility.
+Each delivery selects an existing local wording template using `delivery.seq % choices.length`
+for its outcome. Code fills player names and statistics from that delivery's facts, so
+selection is deterministic and commentary makes no provider requests, even with AI keys configured.
+Rendered text persists in `balls.commentary` after committed delivery publication, outside
+the scoring transaction. Normal processing, queue overflow and startup recovery use the
+same local renderer. Recovery preserves existing text and does not republish existing entries.
+Legacy template tables and migrations remain for compatibility; template generation and warm-up are removed.
+AI-powered innings summaries still run at innings boundaries through the bounded background
+queue, with deterministic fallback on timeout, invalid output, unavailable providers or saturation.
+`AI_ENRICHMENT_ENABLED=false` forces deterministic summaries; commentary is always local.
 
 Ask returns `answer` with `text` as a compatibility alias. It supports the current score, tied top scorers (current innings, explicit innings, or whole match), named batter runs, named bowler wickets, and totals
 for the last one to three completed overs. It defaults to the current innings and
@@ -382,4 +388,4 @@ Run `npm run typecheck`, `npm test`, `npm run test:integration`, `npm run build`
 
 Enable `ACK_PROBE_ENABLED=true` on the single backend and `ACK_PROBE=true` on the hosted probe to collect server monotonic timing from immediately before commit through active-client acknowledgement. Replay acknowledgements are excluded. `/api/diagnostics/realtime` exists only while opted in and exposes numeric cadence, publication, recovery, disconnect and acknowledgement measurements. Arrival spread and replay timing are different measurements. Database failures and hosting sleep can delay deliveries; these cannot be represented as uninterrupted service.
 
-Rollback controls: build with `VITE_BONUS_FEATURES=false` to hide voice and push controls while retaining the PWA updater. Set `PUSH_ENABLED=false` to stop new push jobs and delivery, and `AI_ENRICHMENT_ENABLED=false` for deterministic commentary/summaries. Moderation still requires a working provider and retains its explicit 503 failure behavior. These controls preserve the forward scoring and replay schema.
+Rollback controls: build with `VITE_BONUS_FEATURES=false` to hide voice and push controls while retaining the PWA updater. Set `PUSH_ENABLED=false` to stop new push jobs and delivery, and `AI_ENRICHMENT_ENABLED=false` for deterministic summaries. Commentary always uses local templates. Moderation still requires a working provider and retains its explicit 503 failure behavior. These controls preserve the forward scoring and replay schema.
